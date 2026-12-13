@@ -14,10 +14,9 @@ export function renderViolationsPage(container, state, reloadApp) {
   const list = isAdmin ? violations : violations.filter((v) => v.uid === currentUser.uid);
 
   container.innerHTML = `
-    <div class="space-y-6 animate-fade-in">
-      ${
-        isAdmin
-          ? `
+    <div class="space-y-6 animate-fade-in"> 
+      ${isAdmin
+      ? `
         <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <h3 class="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
             <span class="w-8 h-8 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center text-sm"><i class="fa-solid fa-triangle-exclamation"></i></span>
@@ -25,7 +24,7 @@ export function renderViolationsPage(container, state, reloadApp) {
           </h3>
           <form id="create-violation-form" class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1.5">Tìm kiếm & Chọn nhân sự *</label>
+              <label class="block text-xs font-semibold text-slate-600 mb-1.5">Tìm kiếm & Chọn lực lượng *</label>
               <div id="violation-user-picker"></div>
             </div>
             <div class="grid grid-cols-2 gap-3">
@@ -58,19 +57,18 @@ export function renderViolationsPage(container, state, reloadApp) {
           </form>
         </div>
       `
-          : ''
-      }
+      : ''
+    }
 
       <div class="bg-white rounded-2xl border border-slate-200 p-6">
         <h3 class="text-base font-bold text-slate-900 mb-4">${isAdmin ? 'Danh sách lỗi vi phạm toàn đơn vị' : 'Lỗi vi phạm cá nhân'} (${list.length})</h3>
-        ${
-          list.length === 0
-            ? '<p class="py-10 text-center text-sm text-emerald-600 font-medium"><i class="fa-solid fa-award mr-1.5"></i>Không có lỗi vi phạm nào được ghi nhận.</p>'
-            : `<div class="space-y-3">
+        ${list.length === 0
+      ? '<p class="py-10 text-center text-sm text-emerald-600 font-medium"><i class="fa-solid fa-award mr-1.5"></i>Không có lỗi vi phạm nào được ghi nhận.</p>'
+      : `<div class="space-y-3">
               ${list
-                .map((v) => {
-                  const u = users.find((x) => x.uid === v.uid);
-                  return `
+        .map((v) => {
+          const u = users.find((x) => x.uid === v.uid);
+          return `
                   <div class="p-4 rounded-xl border border-rose-100 bg-rose-50/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div class="space-y-1">
                       <div class="flex flex-wrap items-center gap-2">
@@ -81,24 +79,23 @@ export function renderViolationsPage(container, state, reloadApp) {
                       <p class="text-sm text-slate-700">${escapeHtml(v.content)}</p>
                       ${v.action ? `<p class="text-xs text-slate-500"><strong>Xử lý:</strong> ${escapeHtml(v.action)}</p>` : ''}
                     </div>
-                    ${
-                      isAdmin
-                        ? `<button type="button" data-delete-vio="${v.id}" class="self-start sm:self-center w-8 h-8 rounded-xl bg-white border border-rose-200 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition"><i class="fa-solid fa-trash-can text-xs"></i></button>`
-                        : ''
-                    }
+                    ${isAdmin
+              ? `<button type="button" data-delete-vio="${v.id}" class="self-start sm:self-center w-8 h-8 rounded-xl bg-white border border-rose-200 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition"><i class="fa-solid fa-trash-can text-xs"></i></button>`
+              : ''
+            }
                   </div>
                 `;
-                })
-                .join('')}
+        })
+        .join('')}
             </div>`
-        }
+    }
       </div>
     </div>
   `;
 
   if (isAdmin) {
     const picker = mountUserPicker('violation-user-picker', users, {
-      placeholder: 'Gõ tên hoặc email để chọn nhân sự...',
+      placeholder: 'Gõ tên hoặc email để chọn lực lượng...',
     });
 
     document.getElementById('create-violation-form')?.addEventListener('submit', async (e) => {
