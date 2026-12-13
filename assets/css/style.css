@@ -1,0 +1,57 @@
+:root {
+  --sidebar-width: 268px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Smooth fade-in animation */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeInUp 0.22s ease-out forwards;
+}
+
+/* Sidebar Nav Active State */
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(16, 185, 129, 0.05) 100%);
+  color: #34d399;
+  border-right: 3px solid #10b981;
+}
+
+/* User Picker Dropdown */
+.picker-dropdown {
+  max-height: 240px;
+  overflow-y: auto;
+  box-shadow: 0 12px 28px -4px rgba(15, 23, 42, 0.14);
+}

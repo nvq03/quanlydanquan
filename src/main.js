@@ -1,0 +1,185 @@
+/**
+- Entry Point của ứng dụng - Điều phối trạng thái, xác thực và chuyển trang (SPA Router).
+ */
+import { ensureDemoSeedData } from './utils/seed.util.js';
+import { authService } from './services/auth.service.js';
+import { userService } from './services/user.service.js';
+import { taskService } from './services/task.service.js';
+import { eventService } from './services/event.service.js';
+import { leaveService } from './services/leave.service.js';
+import { violationService } from './services/violation.service.js';
+
+import { renderSidebar } from './components/sidebar.component.js';
+import { renderHeader } from './components/header.component.js';
+
+import { renderAuthPage } from './pages/auth.page.js';
+import { renderDashboardPage } from './pages/dashboard.page.js';
+import { renderTasksPage } from './pages/tasks.page.js';
+import { renderEventsPage } from './pages/events.page.js';
+import { renderLeavesPage } from './pages/leaves.page.js';
+import { renderViolationsPage } from './pages/violations.page.js';
+import { renderProfilePage } from './pages/profile.page.js';
+import { renderUsersPage } from './pages/users.page.js';
+import { showToast } from './utils/toast.util.js';
+
+const appRoot = document.getElementById('app');
+
+const state = {
+  activePage: 'dashboard',
+  currentUser: null,
+  users: [],
+  tasks: [],
+  events: [],
+  leaves: [],
+  violations: [],
+};
+
+async function loadAllData(uid) {
+  const [currentUser, users, tasks, events, leaves, violations] = await Promise.all([
+    userService.getFullUser(uid),
+    userService.getAllUsersWithProfiles(),
+    taskService.getAll(),
+    eventService.getAll(),
+    leaveService.getAll(),
+    violationService.getAll(),
+  ]);
+
+  if (!currentUser) {
+    await authService.logout();
+    return false;
+  }
+
+  // Tự động chuyển nghi_phep về 0 (Đang công tác) nếu các đơn nghỉ đã quá ngày kết thúc
+  await leaveService.syncExpiredLeaves(users, leaves, currentUser);
+
+  state.currentUser = currentUser;
+  state.users = users;
+  state.tasks = tasks;
+  state.events = events;
+  state.leaves = leaves;
+  state.violations = violations;
+  return true;
+}
+
+function navigate(pageId) {
+  state.activePage = pageId;
+  renderShell();
+}
+
+function renderActivePage() {
+  const pageContainer = document.getElementById('page-content');
+  if (!pageContainer) return;
+
+  const reloadApp = async () => {
+    await loadAllData(state.currentUser.uid);
+    renderShell();
+  };
+
+  switch (state.activePage) {
+    case 'tasks':
+      renderTasksPage(pageContainer, state, reloadApp);
+      break;
+    case 'events':
+      renderEventsPage(pageContainer, state, reloadApp);
+      break;
+    case 'leaves':
+      renderLeavesPage(pageContainer, state, reloadApp);
+      break;
+    case 'violations':
+      renderViolationsPage(pageContainer, state, reloadApp);
+      break;
+    case 'profile':
+      renderProfilePage(pageContainer, state, reloadApp);
+      break;
+    case 'users':
+      renderUsersPage(pageContainer, state, reloadApp);
+      break;
+    default:
+      renderDashboardPage(pageContainer, state, navigate);
+      break;
+  }
+}
+
+function bindShellEvents() {
+  // Navigation
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      navigate(btn.getAttribute('data-nav'));
+    });
+  });
+
+  // Mobile Drawer
+  const sidebar = document.getElementById('app-sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  const openSidebar = () => {
+    sidebar?.classList.remove('-translate-x-full');
+    overlay?.classList.remove('hidden');
+  };
+  const closeSidebar = () => {
+    sidebar?.classList.add('-translate-x-full');
+    overlay?.classList.add('hidden');
+  };
+
+  document.getElementById('open-sidebar-btn')?.addEventListener('click', openSidebar);
+  document.getElementById('close-sidebar-btn')?.addEventListener('click', closeSidebar);
+  overlay?.addEventListener('click', closeSidebar);
+
+  // Logout
+  document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    await authService.logout();
+    state.currentUser = null;
+    state.activePage = 'dashboard';
+    showToast('Đã đăng xuất khỏi hệ thống.', 'info');
+    bootstrap();
+  });
+}
+
+function renderShell() {
+  appRoot.innerHTML = `
+    <div class="min-h-screen flex bg-slate-50">
+      ${renderSidebar(state.currentUser, state.activePage)}
+      <div class="flex-1 flex flex-col min-w-0">
+        ${renderHeader(state.currentUser, state.activePage)}
+        <main id="page-content" class="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto"></main>
+      </div>
+    </div>
+  `;
+
+  bindShellEvents();
+  renderActivePage();
+}
+
+async function bootstrap() {
+  ensureDemoSeedData();
+
+  appRoot.innerHTML = `
+    <div class="min-h-screen flex items-center justify-center bg-slate-50">
+      <div class="text-center space-y-2">
+        <i class="fa-solid fa-circle-notch fa-spin text-3xl text-emerald-600"></i>
+        <p class="text-xs font-medium text-slate-500">Đang tải dữ liệu...</p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const uid = await authService.getCurrentSessionUid();
+    if (!uid) {
+      renderAuthPage(appRoot, bootstrap);
+      return;
+    }
+
+    const ok = await loadAllData(uid);
+    if (!ok) {
+      renderAuthPage(appRoot, bootstrap);
+      return;
+    }
+
+    renderShell();
+  } catch (err) {
+    console.error(err);
+    showToast('Lỗi khởi động ứng dụng: ' + err.message, 'error');
+    renderAuthPage(appRoot, bootstrap);
+  }
+}
+
+bootstrap();

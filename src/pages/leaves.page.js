@@ -1,0 +1,543 @@
+/**
+- Trang Nghỉ phép (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
+ */
+import {
+  formatISOToVNDate,
+  getVietnamNow,
+  leaveService,
+  parseVNDateToISO,
+} from '../services/leave.service.js';
+import { userService } from '../services/user.service.js';
+import { escapeHtml, renderLeaveFlagBadge, renderLeaveRequestBadge } from '../utils/format.util.js';
+import { showToast } from '../utils/toast.util.js';
+
+function normalizeSearchText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+function buildNumberOptions(max, defaultVal) {
+  return Array.from({ length: max }, (_, i) => {
+    const val = String(i).padStart(2, '0');
+    return `<option value="${val}" ${val === defaultVal ? 'selected' : ''}>${val}</option>`;
+  }).join('');
+}
+
+/**
+ * Tự động thêm dấu '/' khi gõ dd/mm/yyyy và đồng bộ với nút chọn lịch
+ */
+function bindVNDateInput(textInput, nativePickerInput, onChangeCallback) {
+  if (!textInput) return;
+
+  textInput.addEventListener('input', () => {
+    const digits = textInput.value.replace(/\D/g, '').slice(0, 8);
+    let formatted = digits;
+    if (digits.length > 4) {
+      formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+    } else if (digits.length > 2) {
+      formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    }
+    textInput.value = formatted;
+
+    if (nativePickerInput) {
+      const iso = parseVNDateToISO(formatted);
+      nativePickerInput.value = iso || '';
+    }
+    onChangeCallback?.();
+  });
+
+  if (nativePickerInput) {
+    nativePickerInput.addEventListener('change', () => {
+      if (nativePickerInput.value) {
+        textInput.value = formatISOToVNDate(nativePickerInput.value);
+      } else {
+        textInput.value = '';
+      }
+      onChangeCallback?.();
+    });
+  }
+}
+
+export function renderLeavesPage(container, state, reloadApp) {
+  const { currentUser, users, leaves } = state;
+  const isAdmin = currentUser.admin === 1;
+  const baseLeaves = isAdmin ? leaves : leaves.filter((l) => l.uid === currentUser.uid);
+  const nowVN = getVietnamNow();
+
+  container.innerHTML = `
+    <div class="space-y-6 animate-fade-in">
+      <!-- Form gửi đơn nghỉ phép -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+            <span class="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-sm"><i class="fa-solid fa-paper-plane"></i></span>
+            Gửi yêu cầu xin nghỉ phép
+          </h3>
+          ${renderLeaveFlagBadge(currentUser.nghi_phep)}
+        </div>
+
+        <form id="leave-request-form" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Thời gian bắt đầu -->
+          <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+            <label class="block text-xs font-bold text-slate-700">Thời gian bắt đầu (Giờ Việt Nam) *</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="relative">
+                <input
+                  id="from-date-vn"
+                  name="from_date_vn"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="10"
+                  required
+                  value="${nowVN.displayDate}"
+                  placeholder="dd/mm/yyyy"
+                  class="w-full pl-3.5 pr-9 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                />
+                <input id="from-date-picker" type="date" value="${nowVN.date}" tabindex="-1" class="sr-only" />
+                <button
+                  type="button"
+                  data-open-picker="from-date-picker"
+                  title="Chọn ngày trên lịch"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-600 transition"
+                >
+                  <i class="fa-regular fa-calendar"></i>
+                </button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <select
+                  name="from_hour"
+                  aria-label="Giờ bắt đầu"
+                  class="flex-1 px-2.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                >
+                  ${buildNumberOptions(24, '07')}
+                </select>
+                <span class="text-xs font-bold text-slate-500">giờ</span>
+                <select
+                  name="from_minute"
+                  aria-label="Phút bắt đầu"
+                  class="flex-1 px-2.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                >
+                  ${buildNumberOptions(60, '30')}
+                </select>
+                <span class="text-xs font-bold text-slate-500">phút</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Thời gian kết thúc -->
+          <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+            <label class="block text-xs font-bold text-slate-700">Thời gian kết thúc (Giờ Việt Nam) *</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="relative">
+                <input
+                  id="to-date-vn"
+                  name="to_date_vn"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="10"
+                  required
+                  value="${nowVN.displayDate}"
+                  placeholder="dd/mm/yyyy"
+                  class="w-full pl-3.5 pr-9 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                />
+                <input id="to-date-picker" type="date" value="${nowVN.date}" tabindex="-1" class="sr-only" />
+                <button
+                  type="button"
+                  data-open-picker="to-date-picker"
+                  title="Chọn ngày trên lịch"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-600 transition"
+                >
+                  <i class="fa-regular fa-calendar"></i>
+                </button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <select
+                  name="to_hour"
+                  aria-label="Giờ kết thúc"
+                  class="flex-1 px-2.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                >
+                  ${buildNumberOptions(24, '17')}
+                </select>
+                <span class="text-xs font-bold text-slate-500">giờ</span>
+                <select
+                  name="to_minute"
+                  aria-label="Phút kết thúc"
+                  class="flex-1 px-2.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                >
+                  ${buildNumberOptions(60, '00')}
+                </select>
+                <span class="text-xs font-bold text-slate-500">phút</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lý do xin nghỉ -->
+          <div class="lg:col-span-2">
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Lý do xin nghỉ *</label>
+            <input name="reason" type="text" required placeholder="Nhập lý do cụ thể..." class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+          </div>
+
+          <div class="lg:col-span-2 flex justify-end">
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition">
+              <i class="fa-solid fa-file-signature mr-1.5"></i>Gửi đơn xin nghỉ
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Danh sách đơn xin nghỉ -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-6">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
+          <h3 class="text-base font-bold text-slate-900">
+            ${isAdmin ? 'Danh sách đơn xin nghỉ phép của đơn vị' : 'Lịch sử đơn xin nghỉ của tôi'}
+            <span id="leave-list-count" class="text-slate-500 font-semibold">(${baseLeaves.length})</span>
+          </h3>
+
+          <!-- Thanh tìm kiếm theo họ tên & ngày bắt đầu nghỉ (dd/mm/yyyy) -->
+          <div class="flex flex-wrap items-center gap-2">
+            ${isAdmin
+      ? `
+              <div class="relative flex-1 sm:flex-initial min-w-[210px]">
+                <i class="fa-solid fa-magnifying-glass text-xs text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                <input
+                  id="leave-filter-name"
+                  type="text"
+                  placeholder="Tìm theo họ tên..."
+                  class="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                />
+              </div>
+            `
+      : ''
+    }
+            <div class="flex items-center gap-1.5">
+              <label for="leave-filter-date" class="text-xs text-slate-500 whitespace-nowrap">Ngày bắt đầu:</label>
+              <div class="relative">
+                <input
+                  id="leave-filter-date"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="10"
+                  placeholder="dd/mm/yyyy"
+                  title="Lọc theo ngày bắt đầu nghỉ (dd/mm/yyyy)"
+                  class="w-[130px] pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                />
+                <input id="leave-filter-date-picker" type="date" tabindex="-1" class="sr-only" />
+                <button
+                  type="button"
+                  data-open-picker="leave-filter-date-picker"
+                  title="Chọn ngày bắt đầu"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-600 transition"
+                >
+                  <i class="fa-regular fa-calendar text-xs"></i>
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              id="leave-filter-reset"
+              class="hidden px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-semibold transition"
+            >
+              <i class="fa-solid fa-rotate-left mr-1"></i>Xóa lọc
+            </button>
+          </div>
+        </div>
+
+        <div id="leave-list-container"></div>
+      </div>
+
+      ${isAdmin
+      ? `
+        <!-- Admin: Điều chỉnh nhanh trạng thái nghi_phep (0/1) -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-6">
+          <h3 class="text-base font-bold text-slate-900 mb-4">Điều chỉnh nhanh trạng thái nghỉ phép (0 / 1)</h3>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="py-3 px-4">Họ tên</th>
+                  <th class="py-3 px-4">Chức vụ</th>
+                  <th class="py-3 px-4">Trạng thái hiện tại</th>
+                  <th class="py-3 px-4">Người cho nghỉ</th>
+                  <th class="py-3 px-4 text-right">Thao tác nhanh</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${users
+        .map((u) => {
+          const granter =
+            u.nghi_phep === 1 && u.nghi_phep_by
+              ? users.find((x) => x.uid === u.nghi_phep_by)
+              : null;
+          const granterName =
+            u.nghi_phep === 1 && u.nghi_phep_by
+              ? granter?.profile?.ho_ten || granter?.email || u.nghi_phep_by
+              : '—';
+
+          return `
+                  <tr class="hover:bg-slate-50/70">
+                    <td class="py-3 px-4 font-semibold text-slate-800">${escapeHtml(u.profile.ho_ten || u.email)}</td>
+                    <td class="py-3 px-4 text-slate-600">${escapeHtml(u.profile.chuc_vu || '—')}</td>
+                    <td class="py-3 px-4">${renderLeaveFlagBadge(u.nghi_phep)}</td>
+                    <td class="py-3 px-4 text-slate-600">${escapeHtml(granterName)}</td>
+                    <td class="py-3 px-4 text-right">
+                      <button type="button" data-toggle-leave="${u.uid}" data-next="${u.nghi_phep === 1 ? 0 : 1}" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${u.nghi_phep === 1
+              ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
+              : 'bg-sky-100 hover:bg-sky-200 text-sky-800'
+            }">
+                        ${u.nghi_phep === 1 ? 'Kết thúc nghỉ phép (→ 0)' : 'Cho nghỉ phép (→ 1)'}
+                      </button>
+                    </td>
+                  </tr>
+                `;
+        })
+        .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `
+      : ''
+    }
+    </div>
+  `;
+
+  // Mở popup lịch khi bấm icon lịch
+  container.querySelectorAll('[data-open-picker]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const picker = document.getElementById(btn.dataset.openPicker);
+      if (!picker) return;
+      if (typeof picker.showPicker === 'function') {
+        picker.showPicker();
+      } else {
+        picker.focus();
+        picker.click();
+      }
+    });
+  });
+
+  bindVNDateInput(
+    document.getElementById('from-date-vn'),
+    document.getElementById('from-date-picker')
+  );
+  bindVNDateInput(
+    document.getElementById('to-date-vn'),
+    document.getElementById('to-date-picker')
+  );
+
+  const listContainer = document.getElementById('leave-list-container');
+  const countEl = document.getElementById('leave-list-count');
+  const nameInput = document.getElementById('leave-filter-name');
+  const dateInput = document.getElementById('leave-filter-date');
+  const datePickerInput = document.getElementById('leave-filter-date-picker');
+  const resetBtn = document.getElementById('leave-filter-reset');
+
+  function renderFilteredLeaves() {
+    const nameQuery = normalizeSearchText(nameInput?.value);
+    const rawDateFilter = dateInput?.value?.trim() || '';
+    const isoDateFilter = parseVNDateToISO(rawDateFilter);
+    const isFiltering = Boolean(nameQuery || rawDateFilter);
+
+    resetBtn?.classList.toggle('hidden', !isFiltering);
+
+    const displayLeaves = baseLeaves.filter((item) => {
+      if (rawDateFilter) {
+        if (isoDateFilter) {
+          if (item.from_date !== isoDateFilter) return false;
+        } else {
+          // Hỗ trợ lọc theo một phần chuỗi dd/mm/yyyy khi đang gõ dở
+          if (!formatISOToVNDate(item.from_date).includes(rawDateFilter)) return false;
+        }
+      }
+      if (nameQuery) {
+        const u = users.find((x) => x.uid === item.uid);
+        const fullName = normalizeSearchText(u?.profile?.ho_ten || u?.email || item.uid);
+        if (!fullName.includes(nameQuery)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (countEl) {
+      countEl.textContent = isFiltering
+        ? `(${displayLeaves.length}/${baseLeaves.length})`
+        : `(${baseLeaves.length})`;
+    }
+
+    if (baseLeaves.length === 0) {
+      listContainer.innerHTML =
+        '<p class="py-10 text-center text-sm text-slate-400">Chưa có đơn xin nghỉ phép nào.</p>';
+      return;
+    }
+
+    if (displayLeaves.length === 0) {
+      listContainer.innerHTML =
+        '<p class="py-10 text-center text-sm text-slate-400">Không tìm thấy đơn xin nghỉ phép nào phù hợp.</p>';
+      return;
+    }
+
+    const currentVN = getVietnamNow();
+
+    listContainer.innerHTML = `
+      <div class="space-y-3">
+        ${displayLeaves
+        .map((item) => {
+          const u = users.find((x) => x.uid === item.uid);
+          const reviewer = item.reviewed_by
+            ? users.find((x) => x.uid === item.reviewed_by)
+            : null;
+          const reviewerName = item.reviewed_by
+            ? reviewer?.profile?.ho_ten || reviewer?.email || item.reviewed_by
+            : '';
+          const endDT = `${item.to_date} ${item.to_time || '23:59'}`;
+          const isExpired = item.status === 'approved' && endDT < currentVN.dateTime;
+          const isPending = !item.status || item.status === 'pending';
+
+          const fromDisplay = `${item.from_time ? `<span class="font-bold text-slate-800">${escapeHtml(item.from_time)}</span> - ` : ''}<strong>${formatISOToVNDate(item.from_date)}</strong>`;
+          const toDisplay = `${item.to_time ? `<span class="font-bold text-slate-800">${escapeHtml(item.to_time)}</span> - ` : ''}<strong>${formatISOToVNDate(item.to_date)}</strong>`;
+
+          return `
+            <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-bold text-sm text-slate-900">${escapeHtml(u?.profile.ho_ten || u?.email || item.uid)}</span>
+                  ${renderLeaveRequestBadge(item.status)}
+                  ${isExpired
+              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700">Đã kết thúc kỳ nghỉ</span>'
+              : ''
+            }
+                </div>
+                <p class="text-xs text-slate-600">
+                  <i class="fa-regular fa-clock mr-1 text-sky-600"></i>Từ ${fromDisplay} đến ${toDisplay}
+                </p>
+                <p class="text-xs text-slate-500"><strong>Lý do:</strong> ${escapeHtml(item.reason)}</p>
+                ${reviewerName
+              ? `<p class="text-xs ${item.status === 'rejected' ? 'text-rose-600' : 'text-emerald-700'}"><i class="fa-solid fa-user-check mr-1"></i><strong>${item.status === 'rejected' ? 'Người không duyệt:' : 'Người cho nghỉ phép:'}</strong> ${escapeHtml(reviewerName)}</p>`
+              : ''
+            }
+              </div>
+              ${isAdmin && isPending
+              ? `
+                <div class="flex items-center gap-2 shrink-0">
+                  <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                    <i class="fa-solid fa-check mr-1"></i>Cho nghỉ (1)
+                  </button>
+                  <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition">
+                    <i class="fa-solid fa-xmark mr-1"></i>Không duyệt (0)
+                  </button>
+                </div>
+              `
+              : ''
+            }
+            </div>
+          `;
+        })
+        .join('')}
+      </div>
+    `;
+  }
+
+  renderFilteredLeaves();
+  nameInput?.addEventListener('input', renderFilteredLeaves);
+  bindVNDateInput(dateInput, datePickerInput, renderFilteredLeaves);
+  resetBtn?.addEventListener('click', () => {
+    if (nameInput) nameInput.value = '';
+    if (dateInput) dateInput.value = '';
+    if (datePickerInput) datePickerInput.value = '';
+    renderFilteredLeaves();
+  });
+
+  // Sự kiện duyệt / không duyệt đơn
+  listContainer?.addEventListener('click', async (e) => {
+    const approveBtn = e.target.closest('[data-approve]');
+    if (approveBtn) {
+      try {
+        await leaveService.reviewRequest(
+          approveBtn.dataset.approve,
+          approveBtn.dataset.uid,
+          'approved',
+          currentUser.uid
+        );
+        showToast('Đã duyệt nghỉ phép (nghi_phep = 1).', 'success');
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const rejectBtn = e.target.closest('[data-reject]');
+    if (rejectBtn) {
+      try {
+        await leaveService.reviewRequest(
+          rejectBtn.dataset.reject,
+          rejectBtn.dataset.uid,
+          'rejected',
+          currentUser.uid
+        );
+        showToast('Đã từ chối đơn nghỉ phép (nghi_phep = 0).', 'info');
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+
+  // Gửi đơn xin nghỉ phép mới
+  document.getElementById('leave-request-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+
+    const fromDateISO = parseVNDateToISO(fd.get('from_date_vn'));
+    const toDateISO = parseVNDateToISO(fd.get('to_date_vn'));
+
+    if (!fromDateISO) {
+      showToast('Ngày bắt đầu không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+      return;
+    }
+    if (!toDateISO) {
+      showToast('Ngày kết thúc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+      return;
+    }
+
+    const fromTime = `${fd.get('from_hour')}:${fd.get('from_minute')}`;
+    const toTime = `${fd.get('to_hour')}:${fd.get('to_minute')}`;
+
+    try {
+      await leaveService.createRequest({
+        uid: currentUser.uid,
+        from_date: fromDateISO,
+        from_time: fromTime,
+        to_date: toDateISO,
+        to_time: toTime,
+        reason: fd.get('reason'),
+      });
+      showToast('Đã gửi đơn xin nghỉ phép!', 'success');
+      await reloadApp();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Bật/tắt nhanh trạng thái nghỉ phép
+  container.querySelectorAll('[data-toggle-leave]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await userService.setLeaveFlag(
+          btn.dataset.toggleLeave,
+          Number(btn.dataset.next),
+          currentUser.uid
+        );
+        showToast('Đã cập nhật trạng thái nghỉ phép!', 'success');
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
