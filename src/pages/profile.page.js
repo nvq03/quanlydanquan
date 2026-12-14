@@ -1,9 +1,38 @@
 /**
- * Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu).
+- Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu).
  */
 import { userService } from '../services/user.service.js';
 import { escapeHtml, getInitials, renderLeaveFlagBadge, renderWorkStatusBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
+import {
+  formatISOToVNDate,
+  getVNDateValue,
+  mountVNDateTimeControls,
+  parseVNDateToISO,
+  renderVNDateField,
+} from '../utils/vn-datetime.util.js';
+
+function fillInitialVNDate(id, rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return;
+
+  const textInput = document.getElementById(id);
+  const pickerInput = document.getElementById(`${id}-picker`);
+
+  const isoFromVN = parseVNDateToISO(str);
+  if (isoFromVN) {
+    if (textInput) textInput.value = str;
+    if (pickerInput) pickerInput.value = isoFromVN;
+    return;
+  }
+
+  const vnFromISO = formatISOToVNDate(str);
+  const validISO = parseVNDateToISO(vnFromISO);
+  if (validISO) {
+    if (textInput) textInput.value = vnFromISO;
+    if (pickerInput) pickerInput.value = validISO;
+  }
+}
 
 export function renderProfilePage(container, state, reloadApp) {
   const { currentUser } = state;
@@ -46,11 +75,17 @@ export function renderProfilePage(container, state, reloadApp) {
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Ngày tháng năm sinh</label>
-            <input name="ngay_sinh" type="date" value="${escapeHtml(p.ngay_sinh)}" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+            ${renderVNDateField({
+    id: 'profile-ngay-sinh',
+    defaultToToday: false,
+  })}
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Ngày nhập ngũ</label>
-            <input name="ngay_nhap_ngu" type="date" value="${escapeHtml(p.ngay_nhap_ngu)}" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+            ${renderVNDateField({
+    id: 'profile-ngay-nhap-ngu',
+    defaultToToday: false,
+  })}
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Trình độ học vấn / chuyên môn</label>
@@ -70,16 +105,33 @@ export function renderProfilePage(container, state, reloadApp) {
     </div>
   `;
 
+  mountVNDateTimeControls(container);
+  fillInitialVNDate('profile-ngay-sinh', p.ngay_sinh);
+  fillInitialVNDate('profile-ngay-nhap-ngu', p.ngay_nhap_ngu);
+
   document.getElementById('profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+
+    const ngaySinh = getVNDateValue('profile-ngay-sinh');
+    if (ngaySinh === null) {
+      showToast('Ngày tháng năm sinh không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+      return;
+    }
+
+    const ngayNhapNgu = getVNDateValue('profile-ngay-nhap-ngu');
+    if (ngayNhapNgu === null) {
+      showToast('Ngày nhập ngũ không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+      return;
+    }
+
     try {
       await userService.updateProfile(currentUser.uid, {
         ho_ten: fd.get('ho_ten'),
         chuc_vu: fd.get('chuc_vu'),
         sdt: fd.get('sdt'),
-        ngay_sinh: fd.get('ngay_sinh'),
-        ngay_nhap_ngu: fd.get('ngay_nhap_ngu'),
+        ngay_sinh: ngaySinh,
+        ngay_nhap_ngu: ngayNhapNgu,
         trinh_do: fd.get('trinh_do'),
         dia_chi: fd.get('dia_chi'),
       });

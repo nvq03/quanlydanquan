@@ -29,7 +29,7 @@ function buildNumberOptions(max, defaultVal) {
 }
 
 /**
- * Tự động thêm dấu '/' khi gõ dd/mm/yyyy và đồng bộ với nút chọn lịch
+- Tự động thêm dấu '/' khi gõ dd/mm/yyyy và đồng bộ với nút chọn lịch
  */
 function bindVNDateInput(textInput, nativePickerInput, onChangeCallback) {
   if (!textInput) return;
@@ -72,11 +72,11 @@ export function renderLeavesPage(container, state, reloadApp) {
   container.innerHTML = `
     <div class="space-y-6 animate-fade-in">
       <!-- Form gửi đơn nghỉ phép -->
-      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+      <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
-            <span class="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-sm"><i class="fa-solid fa-paper-plane"></i></span>
-            Gửi yêu cầu xin nghỉ phép
+            <span class="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-paper-plane"></i></span>
+            <span>Gửi yêu cầu xin nghỉ phép</span>
           </h3>
           ${renderLeaveFlagBadge(currentUser.nghi_phep)}
         </div>
@@ -183,7 +183,7 @@ export function renderLeavesPage(container, state, reloadApp) {
           </div>
 
           <div class="lg:col-span-2 flex justify-end">
-            <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition">
+            <button type="submit" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition">
               <i class="fa-solid fa-file-signature mr-1.5"></i>Gửi đơn xin nghỉ
             </button>
           </div>
@@ -191,7 +191,7 @@ export function renderLeavesPage(container, state, reloadApp) {
       </div>
 
       <!-- Danh sách đơn xin nghỉ -->
-      <div class="bg-white rounded-2xl border border-slate-200 p-6">
+      <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
           <h3 class="text-base font-bold text-slate-900">
             ${isAdmin ? 'Danh sách đơn xin nghỉ phép của đơn vị' : 'Lịch sử đơn xin nghỉ của tôi'}
@@ -202,7 +202,7 @@ export function renderLeavesPage(container, state, reloadApp) {
           <div class="flex flex-wrap items-center gap-2">
             ${isAdmin
       ? `
-              <div class="relative flex-1 sm:flex-initial min-w-[210px]">
+              <div class="relative flex-1 sm:flex-initial min-w-[200px]">
                 <i class="fa-solid fa-magnifying-glass text-xs text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
                 <input
                   id="leave-filter-name"
@@ -224,7 +224,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                   maxlength="10"
                   placeholder="dd/mm/yyyy"
                   title="Lọc theo ngày bắt đầu nghỉ (dd/mm/yyyy)"
-                  class="w-[130px] pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                  class="w-[125px] pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
                 />
                 <input id="leave-filter-date-picker" type="date" tabindex="-1" class="sr-only" />
                 <button
@@ -253,17 +253,62 @@ export function renderLeavesPage(container, state, reloadApp) {
       ${isAdmin
       ? `
         <!-- Admin: Điều chỉnh nhanh trạng thái nghi_phep (0/1) -->
-        <div class="bg-white rounded-2xl border border-slate-200 p-6">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6">
           <h3 class="text-base font-bold text-slate-900 mb-4">Điều chỉnh nhanh trạng thái nghỉ phép (0 / 1)</h3>
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left">
+
+          <!-- Mobile Card View -->
+          <div class="md:hidden space-y-3">
+            ${users
+        .map((u) => {
+          const granter =
+            u.nghi_phep === 1 && u.nghi_phep_by
+              ? users.find((x) => x.uid === u.nghi_phep_by)
+              : null;
+          const granterName =
+            u.nghi_phep === 1 && u.nghi_phep_by
+              ? granter?.profile?.ho_ten || granter?.email || u.nghi_phep_by
+              : '';
+
+          return `
+                  <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <p class="font-bold text-sm text-slate-900 break-words">${escapeHtml(u.profile.ho_ten || u.email)}</p>
+                        <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(u.profile.chuc_vu || 'Chiến sĩ dân quân')}</p>
+                      </div>
+                      <div class="shrink-0">${renderLeaveFlagBadge(u.nghi_phep)}</div>
+                    </div>
+                    ${granterName
+              ? `<p class="text-xs text-emerald-700"><i class="fa-solid fa-user-check mr-1"></i>Người cho nghỉ: <strong>${escapeHtml(granterName)}</strong></p>`
+              : ''
+            }
+                    <button
+                      type="button"
+                      data-toggle-leave="${u.uid}"
+                      data-next="${u.nghi_phep === 1 ? 0 : 1}"
+                      class="w-full py-2 px-3 rounded-xl text-xs font-semibold transition whitespace-nowrap ${u.nghi_phep === 1
+              ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
+              : 'bg-sky-100 hover:bg-sky-200 text-sky-800'
+            }"
+                    >
+                      ${u.nghi_phep === 1 ? 'Kết thúc nghỉ phép (→ 0)' : 'Cho nghỉ phép (→ 1)'}
+                    </button>
+                  </div>
+                `;
+        })
+        .join('')}
+          </div>
+
+          <!-- Desktop Table View -->
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full min-w-[680px] text-sm text-left">
               <thead class="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th class="py-3 px-4">Họ tên</th>
-                  <th class="py-3 px-4">Chức vụ</th>
-                  <th class="py-3 px-4">Trạng thái hiện tại</th>
-                  <th class="py-3 px-4">Người cho nghỉ</th>
-                  <th class="py-3 px-4 text-right">Thao tác nhanh</th>
+                  <th class="py-3 px-4 whitespace-nowrap">Họ tên</th>
+                  <th class="py-3 px-4 whitespace-nowrap">Chức vụ</th>
+                  <th class="py-3 px-4 whitespace-nowrap">Trạng thái hiện tại</th>
+                  <th class="py-3 px-4 whitespace-nowrap">Người cho nghỉ</th>
+                  <th class="py-3 px-4 text-right whitespace-nowrap">Thao tác nhanh</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
@@ -280,12 +325,12 @@ export function renderLeavesPage(container, state, reloadApp) {
 
           return `
                   <tr class="hover:bg-slate-50/70">
-                    <td class="py-3 px-4 font-semibold text-slate-800">${escapeHtml(u.profile.ho_ten || u.email)}</td>
-                    <td class="py-3 px-4 text-slate-600">${escapeHtml(u.profile.chuc_vu || '—')}</td>
-                    <td class="py-3 px-4">${renderLeaveFlagBadge(u.nghi_phep)}</td>
-                    <td class="py-3 px-4 text-slate-600">${escapeHtml(granterName)}</td>
-                    <td class="py-3 px-4 text-right">
-                      <button type="button" data-toggle-leave="${u.uid}" data-next="${u.nghi_phep === 1 ? 0 : 1}" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${u.nghi_phep === 1
+                    <td class="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">${escapeHtml(u.profile.ho_ten || u.email)}</td>
+                    <td class="py-3 px-4 text-slate-600 whitespace-nowrap">${escapeHtml(u.profile.chuc_vu || '—')}</td>
+                    <td class="py-3 px-4 whitespace-nowrap">${renderLeaveFlagBadge(u.nghi_phep)}</td>
+                    <td class="py-3 px-4 text-slate-600 whitespace-nowrap">${escapeHtml(granterName)}</td>
+                    <td class="py-3 px-4 text-right whitespace-nowrap">
+                      <button type="button" data-toggle-leave="${u.uid}" data-next="${u.nghi_phep === 1 ? 0 : 1}" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${u.nghi_phep === 1
               ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
               : 'bg-sky-100 hover:bg-sky-200 text-sky-800'
             }">
@@ -408,7 +453,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                   <span class="font-bold text-sm text-slate-900">${escapeHtml(u?.profile.ho_ten || u?.email || item.uid)}</span>
                   ${renderLeaveRequestBadge(item.status)}
                   ${isExpired
-              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700">Đã kết thúc kỳ nghỉ</span>'
+              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700 whitespace-nowrap">Đã kết thúc kỳ nghỉ</span>'
               : ''
             }
                 </div>
@@ -423,11 +468,11 @@ export function renderLeavesPage(container, state, reloadApp) {
               </div>
               ${isAdmin && isPending
               ? `
-                <div class="flex items-center gap-2 shrink-0">
-                  <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
                     <i class="fa-solid fa-check mr-1"></i>Cho nghỉ (1)
                   </button>
-                  <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition">
+                  <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition whitespace-nowrap">
                     <i class="fa-solid fa-xmark mr-1"></i>Không duyệt (0)
                   </button>
                 </div>

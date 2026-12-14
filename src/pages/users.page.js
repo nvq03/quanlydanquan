@@ -57,28 +57,94 @@ export function renderUsersPage(container, state, reloadApp) {
             <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm"></i>
             <input id="user-search-input" type="text" value="${escapeHtml(searchQuery)}" placeholder="Tìm theo tên, email, SĐT, chức vụ..." class="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
           </div>
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-2 sm:gap-3">
             ${pendingCount > 0
-        ? `<span class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800"><i class="fa-solid fa-user-clock mr-1"></i>${pendingCount} tài khoản chờ duyệt</span>`
+        ? `<span class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 whitespace-nowrap"><i class="fa-solid fa-user-clock mr-1"></i>${pendingCount} tài khoản chờ duyệt</span>`
         : ''
       }
-            <p class="text-xs font-semibold text-slate-500">Hiển thị ${filtered.length} / ${users.length} nhân sự</p>
+            <p class="text-xs font-semibold text-slate-500 whitespace-nowrap">Hiển thị ${filtered.length} / ${users.length} nhân sự</p>
           </div>
         </div>
 
-        <!-- Users Table -->
-        <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <!-- Mobile Card View -->
+        <div class="md:hidden space-y-3">
+          ${filtered.length === 0
+        ? '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-400">Không tìm thấy nhân sự phù hợp.</div>'
+        : filtered
+          .map((u) => {
+            const isPending = Number(u.approved) === 0;
+            const isSelf = u.uid === currentUser.uid;
+            return `
+                      <div class="bg-white rounded-2xl border ${isPending ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200'} p-4 space-y-3 shadow-sm">
+                        <div class="flex items-start justify-between gap-3">
+                          <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-10 h-10 rounded-full ${isPending ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} font-bold text-xs flex items-center justify-center shrink-0">
+                              ${escapeHtml(getInitials(u.profile.ho_ten || u.email))}
+                            </div>
+                            <div class="min-w-0">
+                              <p class="font-bold text-sm text-slate-900 truncate">${escapeHtml(u.profile.ho_ten || 'Chưa cập nhật')}</p>
+                              <p class="text-xs text-slate-500 truncate">${escapeHtml(u.email)}</p>
+                            </div>
+                          </div>
+                          <div class="shrink-0">
+                            ${u.admin === 1
+                ? '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 whitespace-nowrap">Admin (1)</span>'
+                : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 whitespace-nowrap">User (0)</span>'
+              }
+                          </div>
+                        </div>
+
+                        <div class="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span><i class="fa-solid fa-user-tag mr-1 text-slate-400"></i>${escapeHtml(u.profile.chuc_vu || '—')}</span>
+                          <span><i class="fa-solid fa-phone mr-1 text-slate-400"></i>${escapeHtml(u.profile.sdt || 'Chưa có SĐT')}</span>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                          ${isPending
+                ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">Chờ duyệt</span>'
+                : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 whitespace-nowrap">Đã duyệt</span>'
+              }
+                          ${renderLeaveFlagBadge(u.nghi_phep)}
+                          ${renderWorkStatusBadge(u.cong_viec)}
+                        </div>
+
+                        <div class="pt-2 border-t border-slate-100 flex items-center gap-2">
+                          ${isPending
+                ? `<button type="button" data-approve-user="${u.uid}" class="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
+                                  <i class="fa-solid fa-check mr-1"></i>Duyệt
+                                </button>`
+                : ''
+              }
+                          <button type="button" data-view-user="${u.uid}" class="flex-1 py-2 px-3 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
+                            <i class="fa-regular fa-eye mr-1"></i>Chi tiết
+                          </button>
+                          ${!isSelf
+                ? `<button type="button" data-delete-user="${u.uid}" class="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 hover:border-rose-600 text-xs font-semibold transition whitespace-nowrap" title="Xóa tài khoản">
+                                  <i class="fa-solid fa-trash-can mr-1"></i>Xóa
+                                </button>`
+                : ''
+              }
+                        </div>
+                      </div>
+                    `;
+          })
+          .join('')
+      }
+        </div>
+
+        <!-- Desktop Users Table -->
+        <div class="hidden md:block bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left">
+            <table class="w-full min-w-[820px] text-sm text-left">
               <thead class="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th class="py-3.5 px-4">Nhân sự</th>
-                  <th class="py-3.5 px-4">Chức vụ & SĐT</th>
-                  <th class="py-3.5 px-4">Trạng thái</th>
-                  <th class="py-3.5 px-4">Quyền</th>
-                  <th class="py-3.5 px-4">Nghỉ phép</th>
-                  <th class="py-3.5 px-4">Công việc</th>
-                  <th class="py-3.5 px-4 text-right">Thao tác</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Nhân sự</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Chức vụ & SĐT</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Trạng thái</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Quyền</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Nghỉ phép</th>
+                  <th class="py-3.5 px-4 whitespace-nowrap">Công việc</th>
+                  <th class="py-3.5 px-4 text-right whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
@@ -94,35 +160,35 @@ export function renderUsersPage(container, state, reloadApp) {
                           ${escapeHtml(getInitials(u.profile.ho_ten || u.email))}
                         </div>
                         <div>
-                          <p class="font-bold text-slate-900">${escapeHtml(u.profile.ho_ten || 'Chưa cập nhật')}</p>
+                          <p class="font-bold text-slate-900 whitespace-nowrap">${escapeHtml(u.profile.ho_ten || 'Chưa cập nhật')}</p>
                           <p class="text-xs text-slate-500">${escapeHtml(u.email)}</p>
                         </div>
                       </div>
                     </td>
-                    <td class="py-3.5 px-4">
+                    <td class="py-3.5 px-4 whitespace-nowrap">
                       <p class="text-slate-800 font-medium">${escapeHtml(u.profile.chuc_vu || '—')}</p>
                       <p class="text-xs text-slate-500">${escapeHtml(u.profile.sdt || 'Chưa có SĐT')}</p>
                     </td>
-                    <td class="py-3.5 px-4">
+                    <td class="py-3.5 px-4 whitespace-nowrap">
                       ${isPending
-              ? `<div class="flex flex-wrap items-center gap-2">
-                              <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Chờ duyệt</span>
-                              <button type="button" data-approve-user="${u.uid}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+              ? `<div class="inline-flex items-center gap-2">
+                              <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">Chờ duyệt</span>
+                              <button type="button" data-approve-user="${u.uid}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
                                 <i class="fa-solid fa-check mr-1"></i>Duyệt
                               </button>
                             </div>`
-              : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Đã duyệt</span>'
+              : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 whitespace-nowrap">Đã duyệt</span>'
             }
                     </td>
-                    <td class="py-3.5 px-4">
+                    <td class="py-3.5 px-4 whitespace-nowrap">
                       ${u.admin === 1
-              ? '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Admin (1)</span>'
-              : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">User (0)</span>'
+              ? '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 whitespace-nowrap">Admin (1)</span>'
+              : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 whitespace-nowrap">User (0)</span>'
             }
                     </td>
-                    <td class="py-3.5 px-4">${renderLeaveFlagBadge(u.nghi_phep)}</td>
-                    <td class="py-3.5 px-4">${renderWorkStatusBadge(u.cong_viec)}</td>
-                    <td class="py-3.5 px-4 text-right">
+                    <td class="py-3.5 px-4 whitespace-nowrap">${renderLeaveFlagBadge(u.nghi_phep)}</td>
+                    <td class="py-3.5 px-4 whitespace-nowrap">${renderWorkStatusBadge(u.cong_viec)}</td>
+                    <td class="py-3.5 px-4 text-right whitespace-nowrap">
                       <div class="inline-flex items-center justify-end gap-2">
                         <button type="button" data-view-user="${u.uid}" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
                           <i class="fa-regular fa-eye mr-1"></i>Chi tiết
@@ -157,7 +223,7 @@ export function renderUsersPage(container, state, reloadApp) {
       }
     });
 
-    // Duyệt nhanh tài khoản ngay trên bảng
+    // Duyệt nhanh tài khoản
     container.querySelectorAll('[data-approve-user]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
@@ -211,8 +277,8 @@ export function renderUsersPage(container, state, reloadApp) {
           bodyHtml: `
             <div class="space-y-5">
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div><span class="text-slate-500 text-xs block">UID (Khóa chính)</span><code class="text-xs font-semibold text-slate-800">${escapeHtml(u.uid)}</code></div>
-                <div><span class="text-slate-500 text-xs block">Email</span><span class="font-semibold">${escapeHtml(u.email)}</span></div>
+                <div><span class="text-slate-500 text-xs block">UID (Khóa chính)</span><code class="text-xs font-semibold text-slate-800 break-all">${escapeHtml(u.uid)}</code></div>
+                <div><span class="text-slate-500 text-xs block">Email</span><span class="font-semibold break-all">${escapeHtml(u.email)}</span></div>
                 <div><span class="text-slate-500 text-xs block">Họ và tên</span><span class="font-semibold">${escapeHtml(u.profile.ho_ten || '—')}</span></div>
                 <div><span class="text-slate-500 text-xs block">Chức vụ</span><span class="font-semibold">${escapeHtml(u.profile.chuc_vu || '—')}</span></div>
                 <div><span class="text-slate-500 text-xs block">Số điện thoại</span><span class="font-semibold">${escapeHtml(u.profile.sdt || '—')}</span></div>
@@ -238,7 +304,7 @@ export function renderUsersPage(container, state, reloadApp) {
                 <div class="space-y-3 pt-3 border-t border-slate-200">
                   <div class="flex flex-wrap items-center justify-between gap-3">
                     <p class="text-xs text-slate-500">Trạng thái duyệt tài khoản:</p>
-                    <button type="button" id="modal-toggle-approve" class="px-4 py-2 rounded-xl text-xs font-semibold transition ${isPending
+                    <button type="button" id="modal-toggle-approve" class="px-4 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${isPending
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
               }">
@@ -247,7 +313,7 @@ export function renderUsersPage(container, state, reloadApp) {
                   </div>
                   <div class="flex flex-wrap items-center justify-between gap-3">
                     <p class="text-xs text-slate-500">Thay đổi quyền hạn truy cập hệ thống:</p>
-                    <button type="button" id="modal-toggle-admin" class="px-4 py-2 rounded-xl text-xs font-semibold transition ${u.admin === 1
+                    <button type="button" id="modal-toggle-admin" class="px-4 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${u.admin === 1
                 ? 'bg-rose-100 hover:bg-rose-200 text-rose-700'
                 : 'bg-amber-100 hover:bg-amber-200 text-amber-800'
               }">
