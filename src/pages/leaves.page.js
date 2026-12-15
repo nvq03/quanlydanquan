@@ -1,6 +1,8 @@
 /**
 - Trang Nghỉ phép (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
  */
+import { COLLECTIONS } from '../models/schema.js';
+import { dbAdapter } from '../services/storage.adapter.js';
 import {
   formatISOToVNDate,
   getVietnamNow,
@@ -11,6 +13,8 @@ import { userService } from '../services/user.service.js';
 import { notificationService } from '../services/notification.service.js';
 import { escapeHtml, renderLeaveFlagBadge, renderLeaveRequestBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
+
+const LEAVES_COLLECTION = COLLECTIONS.LEAVES || 'leaves';
 
 function normalizeSearchText(str) {
   return String(str || '')
@@ -462,14 +466,28 @@ export function renderLeavesPage(container, state, reloadApp) {
               : ''
             }
               </div>
-              ${isAdmin && isPending
+              ${isAdmin
               ? `
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
-                  <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
-                    <i class="fa-solid fa-check mr-1"></i>Cho nghỉ (1)
-                  </button>
-                  <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition whitespace-nowrap">
-                    <i class="fa-solid fa-xmark mr-1"></i>Không duyệt (0)
+                  ${isPending
+                ? `
+                    <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
+                      <i class="fa-solid fa-check mr-1"></i>Cho nghỉ (1)
+                    </button>
+                    <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition whitespace-nowrap">
+                      <i class="fa-solid fa-xmark mr-1"></i>Không duyệt (0)
+                    </button>
+                  `
+                : ''
+              }
+                  <button
+                    type="button"
+                    data-delete-leave="${item.id}"
+                    data-uid="${item.uid}"
+                    title="Xóa đơn xin nghỉ phép"
+                    class="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition shrink-0"
+                  >
+                    <i class="fa-solid fa-trash-can text-xs"></i>
                   </button>
                 </div>
               `
@@ -493,7 +511,7 @@ export function renderLeavesPage(container, state, reloadApp) {
     renderFilteredLeaves();
   });
 
-  // Sự kiện duyệt / không duyệt đơn
+  // Sự kiện duyệt / không duyệt / xóa đơn
   listContainer?.addEventListener('click', async (e) => {
     const approveBtn = e.target.closest('[data-approve]');
     if (approveBtn) {
@@ -505,7 +523,6 @@ export function renderLeavesPage(container, state, reloadApp) {
           currentUser.uid
         );
 
-        // Gửi thông báo đẩy OneSignal cho User khi đơn nghỉ phép được duyệt
         await notificationService.notifyLeaveReviewedToUser({
           recipientUid: approveBtn.dataset.uid,
           approved: true,
@@ -530,7 +547,6 @@ export function renderLeavesPage(container, state, reloadApp) {
           currentUser.uid
         );
 
-        // Gửi thông báo đẩy OneSignal cho User khi đơn nghỉ phép bị từ chối
         await notificationService.notifyLeaveReviewedToUser({
           recipientUid: rejectBtn.dataset.uid,
           approved: false,
@@ -541,6 +557,52 @@ export function renderLeavesPage(container, state, reloadApp) {
         await reloadApp();
       } catch (err) {
         showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const deleteBtn = e.target.closest('[data-delete-leave]');
+    if (deleteBtn) {
+      if (!confirm('Bạn có chắc muốn xóa đơn xin nghỉ phép này?')) return;
+
+      const leaveId = deleteBtn.dataset.deleteLeave;
+      const targetUid = deleteBtn.dataset.uid;
+      const targetItem = leaves.find(
+        (l) => String(l.id) === String(leaveId) || String(l._docId) === String(leaveId)
+      );
+      const docKey = targetItem?._docId || leaveId;
+
+      try {
+        if (typeof leaveService.deleteRequest === 'function') {
+          await leaveService.deleteRequest(leaveId, targetUid);
+        } else if (typeof leaveService.deleteLeave === 'function') {
+          await leaveService.deleteLeave(leaveId, targetUid);
+        } else {
+          await dbAdapter.deleteById(LEAVES_COLLECTION, docKey, 'id');
+          if (docKey !== leaveId) {
+            await dbAdapter.deleteById(LEAVES_COLLECTION, leaveId, 'id');
+          }
+        }
+
+        // Nếu đơn vừa xóa đang ở trạng thái đã duyệt và chưa hết hạn, kiểm tra để trả nghi_phep về 0
+        if (targetItem?.status === 'approved' && targetUid) {
+          const vnNow = getVietnamNow();
+          const hasOtherActiveLeave = leaves.some((l) => {
+            if (String(l.id) === String(leaveId) || l.uid !== targetUid || l.status !== 'approved') {
+              return false;
+            }
+            const endDT = `${l.to_date} ${l.to_time || '23:59'}`;
+            return endDT >= vnNow.dateTime;
+          });
+          if (!hasOtherActiveLeave) {
+            await userService.setLeaveFlag(targetUid, 0, currentUser.uid);
+          }
+        }
+
+        showToast('Đã xóa đơn xin nghỉ phép.', 'info');
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message || 'Không thể xóa đơn xin nghỉ phép.', 'error');
       }
     }
   });
@@ -575,7 +637,6 @@ export function renderLeavesPage(container, state, reloadApp) {
         reason: fd.get('reason'),
       });
 
-      // Gửi thông báo đẩy OneSignal cho Admin khi có đơn nghỉ phép mới cần duyệt
       await notificationService.notifyLeaveSubmittedToAdmins({
         users,
         senderUser: currentUser,
