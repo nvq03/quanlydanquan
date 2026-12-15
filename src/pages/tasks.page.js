@@ -1,11 +1,13 @@
 /**
 - Trang Quản lý Công việc (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
-- Ngày giờ giao việc có thể chọn bất kỳ, nhưng phải nhỏ hơn hạn hoàn thành (nếu có nhập hạn).
+- - Admin: Tạo công việc, chỉnh sửa công việc (thêm/bớt nhân sự trên cùng 1 công việc, không nhân bản), lọc & xóa công việc.
+- - User: Xem tiến trình công việc được giao, tìm kiếm theo nội dung/ngày, nhấn "Hoàn thành" hoặc "Đang xử lý".
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
 import { taskService } from '../services/task.service.js';
 import { mountUserPicker } from '../components/userPicker.component.js';
+import { openModal } from '../components/modal.component.js';
 import { escapeHtml, formatDateTime, renderWorkStatusBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
 import {
@@ -33,10 +35,116 @@ function formatAssignedDisplay(rawVal) {
   return formatISOToVNDate(str);
 }
 
+/**
+ * Lấy danh sách UID nhân sự nhận của 1 công việc (tương thích cả dữ liệu cũ 1 uid và mới nhiều uids)
+ */
+function getTaskAssigneeUids(task) {
+  if (Array.isArray(task?.uids) && task.uids.length > 0) {
+    return [...new Set(task.uids.filter(Boolean))];
+  }
+  return task?.uid ? [task.uid] : [];
+}
+
+function formatAssigneesSummary(assigneeUids, users) {
+  if (!assigneeUids || assigneeUids.length === 0) return 'Chưa phân công';
+  const names = assigneeUids.map((uid) => {
+    const u = users.find((x) => x.uid === uid);
+    return u?.profile?.ho_ten || u?.email || uid;
+  });
+
+  if (users.length > 1 && names.length >= users.length) {
+    return `Tất cả lực lượng (${names.length} đồng chí)`;
+  }
+
+  return names.join(', ');
+}
+
+function extractVNDateTimeParts(rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return null;
+
+  const dtMatch = str.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})/);
+  if (dtMatch) {
+    return {
+      isoDate: dtMatch[1],
+      vnDate: formatISOToVNDate(dtMatch[1]),
+      hour: dtMatch[2],
+      minute: dtMatch[3],
+    };
+  }
+
+  const dateMatch = str.match(/^(\d{4}-\d{2}-\d{2})$/);
+  if (dateMatch) {
+    return {
+      isoDate: dateMatch[1],
+      vnDate: formatISOToVNDate(dateMatch[1]),
+      hour: '07',
+      minute: '30',
+    };
+  }
+
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(parsed);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const isoDate = `${map.year}-${map.month}-${map.day}`;
+    return {
+      isoDate,
+      vnDate: `${map.day}/${map.month}/${map.year}`,
+      hour: map.hour === '24' ? '00' : map.hour,
+      minute: map.minute,
+    };
+  }
+
+  return null;
+}
+
+function fillVNDateTimeField(id, rawVal) {
+  const parts = extractVNDateTimeParts(rawVal);
+  if (!parts) return;
+
+  const dateInput = document.getElementById(`${id}-date`);
+  const pickerInput = document.getElementById(`${id}-picker`);
+  const hourSelect = document.getElementById(`${id}-hour`);
+  const minuteSelect = document.getElementById(`${id}-minute`);
+  const clearBtn = document.querySelector(`[data-vn-clear-dt="${id}"]`);
+
+  if (dateInput) dateInput.value = parts.vnDate;
+  if (pickerInput) pickerInput.value = parts.isoDate;
+  if (hourSelect) hourSelect.value = parts.hour;
+  if (minuteSelect) minuteSelect.value = parts.minute;
+  if (clearBtn) clearBtn.classList.remove('hidden');
+}
+
+async function syncUserWorkStatusByUid(uid) {
+  if (!uid) return;
+  const allTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
+  const userTasks = allTasks.filter((t) => getTaskAssigneeUids(t).includes(uid));
+
+  let nextWorkStatus = WORK_STATUS.NONE;
+  if (userTasks.some((t) => t.status === WORK_STATUS.IN_PROGRESS)) {
+    nextWorkStatus = WORK_STATUS.IN_PROGRESS;
+  } else if (userTasks.some((t) => t.status === WORK_STATUS.DONE)) {
+    nextWorkStatus = WORK_STATUS.DONE;
+  }
+
+  await dbAdapter.updateById(COLLECTIONS.USERS, uid, { cong_viec: nextWorkStatus }, 'uid');
+}
+
 export function renderTasksPage(container, state, reloadApp) {
   const { currentUser, users, tasks } = state;
   const isAdmin = currentUser.admin === 1;
-  const baseList = isAdmin ? tasks : tasks.filter((t) => t.uid === currentUser.uid);
+  const baseList = isAdmin
+    ? tasks
+    : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
   let filterStatus = 'all';
 
   container.innerHTML = `
@@ -194,7 +302,7 @@ export function renderTasksPage(container, state, reloadApp) {
     document.getElementById('create-task-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const selectedUids = picker.getSelectedUids();
+      const selectedUids = [...new Set(picker.getSelectedUids())];
 
       if (selectedUids.length === 0) {
         showToast('Vui lòng chọn ít nhất một nhân sự nhận việc.', 'error');
@@ -213,42 +321,224 @@ export function renderTasksPage(container, state, reloadApp) {
         return;
       }
 
-      // Cho phép chọn thời gian giao việc bất kỳ, chỉ yêu cầu nhỏ hơn hạn hoàn thành
+      if (deadlineVal && assignedDateTime >= deadlineVal) {
+        showToast('Thời gian giao việc phải nhỏ hơn hạn hoàn thành.', 'error');
+        return;
+      }
+
+      const titleVal = String(fd.get('title') || '').trim();
+      const descVal = String(fd.get('description') || '').trim();
+
+      try {
+        // Tạo 1 công việc duy nhất chứa toàn bộ danh sách nhân sự được chọn
+        const created = await taskService.createTask({
+          uid: selectedUids[0],
+          uids: selectedUids,
+          title: titleVal,
+          description: descVal,
+          assigned_date: assignedDateTime,
+          deadline: deadlineVal,
+          assigned_by: currentUser.uid,
+        });
+
+        let createdId = typeof created === 'string' ? created : created?.id;
+        if (!createdId) {
+          const latestTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
+          const matched = [...latestTasks]
+            .reverse()
+            .find((t) => t.uid === selectedUids[0] && String(t.title || '') === titleVal);
+          createdId = matched?.id;
+        }
+
+        if (createdId) {
+          await dbAdapter.updateById(
+            COLLECTIONS.TASKS,
+            createdId,
+            {
+              uid: selectedUids[0],
+              uids: selectedUids,
+              assigned_date: assignedDateTime,
+            },
+            'id'
+          );
+        }
+
+        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
+
+        showToast('Đã giao công việc thành công!', 'success');
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  function openEditTaskModal(task) {
+    const initialUids = getTaskAssigneeUids(task);
+
+    const modal = openModal({
+      title: 'Chỉnh sửa công việc',
+      bodyHtml: `
+        <form id="edit-task-form" class="space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
+            <div class="sm:col-span-8">
+              <label class="block text-xs font-semibold text-slate-600 mb-1.5">Tên công việc *</label>
+              <input
+                name="title"
+                type="text"
+                required
+                value="${escapeHtml(task.title || '')}"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+              />
+            </div>
+
+            <div class="sm:col-span-4">
+              <label class="block text-xs font-semibold text-slate-600 mb-1.5">Trạng thái</label>
+              <select
+                name="status"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+              >
+                <option value="${WORK_STATUS.IN_PROGRESS}" ${task.status !== WORK_STATUS.DONE ? 'selected' : ''}>Đang xử lý</option>
+                <option value="${WORK_STATUS.DONE}" ${task.status === WORK_STATUS.DONE ? 'selected' : ''}>Hoàn thành</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <label class="block text-xs font-semibold text-slate-600">Tìm kiếm & Chọn nhân sự nhận việc *</label>
+              <span class="text-[11px] text-slate-400">Bấm × để xóa bớt hoặc chọn thêm người</span>
+            </div>
+            <div id="edit-task-user-picker"></div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Thời gian giao việc (Giờ Việt Nam) *</label>
+            ${renderVNDateTimeField({
+        id: 'edit-task-assigned',
+        defaultToToday: false,
+      })}
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Hạn hoàn thành (Giờ Việt Nam)</label>
+            ${renderVNDateTimeField({
+        id: 'edit-task-deadline',
+        defaultToToday: false,
+        defaultHour: '17',
+        defaultMinute: '00',
+        allowEmpty: true,
+      })}
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Mô tả chi tiết</label>
+            <input
+              name="description"
+              type="text"
+              value="${escapeHtml(task.description || '')}"
+              placeholder="Ghi chú yêu cầu cụ thể..."
+              class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+            />
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              id="cancel-edit-task-btn"
+              class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition"
+            >
+              <i class="fa-solid fa-floppy-disk mr-1.5"></i>Lưu thay đổi
+            </button>
+          </div>
+        </form>
+      `,
+    });
+
+    const editPicker = mountUserPicker('edit-task-user-picker', users, {
+      placeholder: 'Gõ tên hoặc chức vụ để thêm/đổi người nhận việc...',
+      multiple: true,
+      initialSelected: initialUids,
+    });
+
+    mountVNDateTimeControls(document);
+    fillVNDateTimeField('edit-task-assigned', task.assigned_date || task.created_at);
+    if (task.deadline) {
+      fillVNDateTimeField('edit-task-deadline', task.deadline);
+    }
+
+    document.getElementById('cancel-edit-task-btn')?.addEventListener('click', () => {
+      modal.close();
+    });
+
+    document.getElementById('edit-task-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+
+      const title = String(fd.get('title') || '').trim();
+      const selectedUids = [...new Set(editPicker.getSelectedUids())];
+      const nextStatus = String(fd.get('status') || WORK_STATUS.IN_PROGRESS);
+      const description = String(fd.get('description') || '').trim();
+
+      if (!title) {
+        showToast('Vui lòng nhập tên công việc.', 'error');
+        return;
+      }
+
+      if (selectedUids.length === 0) {
+        showToast('Vui lòng chọn ít nhất một nhân sự nhận việc.', 'error');
+        return;
+      }
+
+      const assignedDateTime = getVNDateTimeValue('edit-task-assigned');
+      if (!assignedDateTime) {
+        showToast('Thời gian giao việc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+        return;
+      }
+
+      const deadlineVal = getVNDateTimeValue('edit-task-deadline');
+      if (deadlineVal === null) {
+        showToast('Hạn hoàn thành không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
+        return;
+      }
+
       if (deadlineVal && assignedDateTime >= deadlineVal) {
         showToast('Thời gian giao việc phải nhỏ hơn hạn hoàn thành.', 'error');
         return;
       }
 
       try {
-        await Promise.all(
-          selectedUids.map(async (uid) => {
-            const created = await taskService.createTask({
-              uid,
-              title: fd.get('title'),
-              description: fd.get('description'),
-              assigned_date: assignedDateTime,
-              deadline: deadlineVal,
-              assigned_by: currentUser.uid,
-            });
-            if (created?.id && !created.assigned_date) {
-              await dbAdapter.updateById(
-                COLLECTIONS.TASKS,
-                created.id,
-                { assigned_date: assignedDateTime },
-                'id'
-              );
-            }
-          })
+        // Chỉ cập nhật duy nhất bản ghi đang sửa, không tạo thêm bản sao
+        await dbAdapter.updateById(
+          COLLECTIONS.TASKS,
+          task.id,
+          {
+            title,
+            uid: selectedUids[0],
+            uids: selectedUids,
+            status: nextStatus,
+            assigned_date: assignedDateTime,
+            deadline: deadlineVal,
+            description,
+            updated_at: new Date().toISOString(),
+          },
+          'id'
         );
-        showToast(
-          selectedUids.length === 1
-            ? 'Đã giao công việc thành công!'
-            : `Đã giao công việc cho ${selectedUids.length} nhân sự thành công!`,
-          'success'
-        );
+
+        const allAffectedUids = new Set([...initialUids, ...selectedUids]);
+        await Promise.all([...allAffectedUids].map((uid) => syncUserWorkStatusByUid(uid)));
+
+        showToast('Đã lưu thay đổi công việc!', 'success');
+        modal.close();
         await reloadApp();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Không thể cập nhật công việc.', 'error');
       }
     });
   }
@@ -275,9 +565,14 @@ export function renderTasksPage(container, state, reloadApp) {
 
     const filtered = statusFiltered.filter((t) => {
       if (nameQuery) {
-        const assignee = users.find((u) => u.uid === t.uid);
+        const assigneeUids = getTaskAssigneeUids(t);
         const assigneeText = normalizeSearchText(
-          `${assignee?.profile?.ho_ten || ''} ${assignee?.email || ''} ${t.uid}`
+          assigneeUids
+            .map((uid) => {
+              const u = users.find((x) => x.uid === uid);
+              return `${u?.profile?.ho_ten || ''} ${u?.email || ''} ${uid}`;
+            })
+            .join(' ')
         );
         if (!assigneeText.includes(nameQuery)) return false;
       }
@@ -327,7 +622,8 @@ export function renderTasksPage(container, state, reloadApp) {
       <div class="space-y-3">
         ${filtered
         .map((t) => {
-          const assignee = users.find((u) => u.uid === t.uid);
+          const assigneeUids = getTaskAssigneeUids(t);
+          const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
           const isDone = t.status === WORK_STATUS.DONE;
           const assignedDateLabel = t.assigned_date
             ? formatAssignedDisplay(t.assigned_date)
@@ -344,7 +640,7 @@ export function renderTasksPage(container, state, reloadApp) {
                 </div>
                 ${t.description ? `<p class="text-xs text-slate-600">${escapeHtml(t.description)}</p>` : ''}
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-1">
-                  <span><i class="fa-solid fa-user mr-1 text-emerald-600"></i>${escapeHtml(assignee?.profile.ho_ten || assignee?.email || t.uid)}</span>
+                  <span><i class="fa-solid ${assigneeUids.length > 1 ? 'fa-users' : 'fa-user'} mr-1 text-emerald-600"></i>${escapeHtml(assigneesLabel)}</span>
                   ${assignedDateLabel
               ? `<span><i class="fa-regular fa-calendar-check mr-1 text-sky-600"></i>Ngày giao: ${escapeHtml(assignedDateLabel)}</span>`
               : ''
@@ -368,6 +664,9 @@ export function renderTasksPage(container, state, reloadApp) {
             }
                 ${isAdmin
               ? `
+                  <button type="button" data-edit="${t.id}" class="w-8 h-8 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-600 flex items-center justify-center transition" title="Chỉnh sửa công việc">
+                    <i class="fa-solid fa-pen-to-square text-xs"></i>
+                  </button>
                   <button type="button" data-delete="${t.id}" data-uid="${t.uid}" class="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition" title="Xóa công việc">
                     <i class="fa-solid fa-trash-can text-xs"></i>
                   </button>
@@ -411,14 +710,26 @@ export function renderTasksPage(container, state, reloadApp) {
   });
 
   listContainer?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('[data-edit]');
+    if (editBtn) {
+      const targetTask = tasks.find((t) => t.id === editBtn.dataset.edit);
+      if (targetTask) {
+        openEditTaskModal(targetTask);
+      }
+      return;
+    }
+
     const completeBtn = e.target.closest('[data-complete]');
     if (completeBtn) {
+      const targetTask = tasks.find((t) => t.id === completeBtn.dataset.complete);
+      const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [completeBtn.dataset.uid];
       try {
         await taskService.updateTaskStatus(
           completeBtn.dataset.complete,
           completeBtn.dataset.uid,
           WORK_STATUS.DONE
         );
+        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
         showToast('Đã xác nhận hoàn thành công việc!', 'success');
         await reloadApp();
       } catch (err) {
@@ -429,12 +740,15 @@ export function renderTasksPage(container, state, reloadApp) {
 
     const reopenBtn = e.target.closest('[data-reopen]');
     if (reopenBtn) {
+      const targetTask = tasks.find((t) => t.id === reopenBtn.dataset.reopen);
+      const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [reopenBtn.dataset.uid];
       try {
         await taskService.updateTaskStatus(
           reopenBtn.dataset.reopen,
           reopenBtn.dataset.uid,
           WORK_STATUS.IN_PROGRESS
         );
+        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
         showToast('Đã chuyển công việc về trạng thái Đang xử lý.', 'info');
         await reloadApp();
       } catch (err) {
@@ -446,8 +760,11 @@ export function renderTasksPage(container, state, reloadApp) {
     const deleteBtn = e.target.closest('[data-delete]');
     if (deleteBtn) {
       if (!confirm('Bạn có chắc muốn xóa công việc này?')) return;
+      const targetTask = tasks.find((t) => t.id === deleteBtn.dataset.delete);
+      const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [deleteBtn.dataset.uid];
       try {
         await taskService.deleteTask(deleteBtn.dataset.delete, deleteBtn.dataset.uid);
+        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
         showToast('Đã xóa công việc.', 'info');
         await reloadApp();
       } catch (err) {

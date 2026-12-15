@@ -1,6 +1,8 @@
 /**
-- Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu).
+- Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu, avatar).
  */
+import { COLLECTIONS } from '../models/schema.js';
+import { dbAdapter } from '../services/storage.adapter.js';
 import { userService } from '../services/user.service.js';
 import { escapeHtml, getInitials, renderLeaveFlagBadge, renderWorkStatusBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
@@ -34,23 +36,121 @@ function fillInitialVNDate(id, rawVal) {
   }
 }
 
+/**
+ * Cắt vuông giữa ảnh và nén về kích thước 256x256 JPEG (~20KB) để lưu nhanh lên Firebase
+ */
+function compressAvatarImage(file, size = 256, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WEBP).'));
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('Dung lượng ảnh tối đa 10MB.'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('Không thể đọc tệp ảnh này.'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('Lỗi khi tải tệp ảnh lên.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function renderProfilePage(container, state, reloadApp) {
   const { currentUser } = state;
-  const p = currentUser.profile;
+  const p = currentUser.profile || {};
+  let currentAvatar = p.avatar || currentUser.avatar || '';
+
+  async function saveAvatarToCloud(nextAvatar) {
+    await userService.updateProfile(currentUser.uid, {
+      ho_ten: p.ho_ten || '',
+      chuc_vu: p.chuc_vu || '',
+      sdt: p.sdt || '',
+      ngay_sinh: p.ngay_sinh || '',
+      ngay_nhap_ngu: p.ngay_nhap_ngu || '',
+      trinh_do: p.trinh_do || '',
+      dia_chi: p.dia_chi || '',
+      avatar: nextAvatar,
+    });
+
+    try {
+      await dbAdapter.updateById(
+        COLLECTIONS.PROFILES,
+        currentUser.uid,
+        { avatar: nextAvatar },
+        'uid'
+      );
+    } catch (_) {
+      // Bỏ qua nếu dữ liệu profile lưu lồng bên trong bảng users
+    }
+  }
 
   container.innerHTML = `
     <div class="max-w-3xl mx-auto space-y-6 animate-fade-in">
       <!-- Header Card -->
       <div class="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col sm:flex-row items-center gap-5">
-        <div class="w-20 h-20 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white text-2xl font-extrabold flex items-center justify-center shadow-md shrink-0">
-          ${escapeHtml(getInitials(p.ho_ten || currentUser.email))}
+        <div class="relative group shrink-0">
+          <button
+            type="button"
+            id="avatar-pick-trigger"
+            title="Nhấn để chọn ảnh đại diện"
+            class="w-20 h-20 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white text-2xl font-extrabold flex items-center justify-center shadow-md overflow-hidden relative focus:outline-none focus:ring-2 focus:ring-emerald-400"
+          >
+            ${currentAvatar
+      ? `<img id="profile-avatar-img" src="${escapeHtml(currentAvatar)}" alt="Ảnh đại diện" class="w-full h-full object-cover" />`
+      : `<span id="profile-avatar-initials">${escapeHtml(getInitials(p.ho_ten || currentUser.email))}</span>`
+    }
+            <span class="absolute inset-0 bg-slate-900/45 text-white text-xs font-semibold flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+              <i class="fa-solid fa-camera text-base"></i>
+            </span>
+          </button>
+          <span class="w-7 h-7 rounded-full bg-white border border-slate-200 text-emerald-700 shadow-sm flex items-center justify-center text-xs absolute -bottom-1.5 -right-1.5 pointer-events-none">
+            <i class="fa-solid fa-camera"></i>
+          </span>
+          <input id="avatar-file-input" type="file" accept="image/*" class="hidden" />
         </div>
-        <div class="text-center sm:text-left flex-1">
+
+        <div class="text-center sm:text-left flex-1 min-w-0">
           <h3 class="text-xl font-bold text-slate-900">${escapeHtml(p.ho_ten || 'Chưa cập nhật họ tên')}</h3>
-          <p class="text-sm text-slate-500">${escapeHtml(currentUser.email)} • UID: <code class="text-xs bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(currentUser.uid)}</code></p>
-          <div class="flex flex-wrap justify-center sm:justify-start gap-2 mt-3">
+          <p class="text-sm text-slate-500 break-all">${escapeHtml(currentUser.email)}</p>
+          <div class="flex flex-wrap justify-center sm:justify-start items-center gap-2 mt-3">
             ${renderLeaveFlagBadge(currentUser.nghi_phep)}
             ${renderWorkStatusBadge(currentUser.cong_viec)}
+            <button
+              type="button"
+              id="avatar-change-btn"
+              class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 transition"
+            >
+              <i class="fa-solid fa-image mr-1"></i>${currentAvatar ? 'Đổi ảnh' : 'Thêm ảnh đại diện'}
+            </button>
+            ${currentAvatar
+      ? `<button
+                    type="button"
+                    id="avatar-remove-btn"
+                    class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
+                  >
+                    <i class="fa-solid fa-trash-can mr-1"></i>Xóa ảnh
+                  </button>`
+      : ''
+    }
           </div>
         </div>
       </div>
@@ -76,16 +176,16 @@ export function renderProfilePage(container, state, reloadApp) {
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Ngày tháng năm sinh</label>
             ${renderVNDateField({
-    id: 'profile-ngay-sinh',
-    defaultToToday: false,
-  })}
+      id: 'profile-ngay-sinh',
+      defaultToToday: false,
+    })}
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Ngày nhập ngũ</label>
             ${renderVNDateField({
-    id: 'profile-ngay-nhap-ngu',
-    defaultToToday: false,
-  })}
+      id: 'profile-ngay-nhap-ngu',
+      defaultToToday: false,
+    })}
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Trình độ học vấn / chuyên môn</label>
@@ -108,6 +208,41 @@ export function renderProfilePage(container, state, reloadApp) {
   mountVNDateTimeControls(container);
   fillInitialVNDate('profile-ngay-sinh', p.ngay_sinh);
   fillInitialVNDate('profile-ngay-nhap-ngu', p.ngay_nhap_ngu);
+
+  const fileInput = document.getElementById('avatar-file-input');
+  const openFilePicker = () => fileInput?.click();
+
+  document.getElementById('avatar-pick-trigger')?.addEventListener('click', openFilePicker);
+  document.getElementById('avatar-change-btn')?.addEventListener('click', openFilePicker);
+
+  fileInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const compressedDataUrl = await compressAvatarImage(file, 256, 0.82);
+      currentAvatar = compressedDataUrl;
+      await saveAvatarToCloud(compressedDataUrl);
+      showToast('Đã cập nhật ảnh đại diện!', 'success');
+      await reloadApp();
+    } catch (err) {
+      showToast(err.message || 'Không thể tải ảnh đại diện lên.', 'error');
+    } finally {
+      fileInput.value = '';
+    }
+  });
+
+  document.getElementById('avatar-remove-btn')?.addEventListener('click', async () => {
+    if (!confirm('Xóa ảnh đại diện hiện tại?')) return;
+    try {
+      currentAvatar = '';
+      await saveAvatarToCloud('');
+      showToast('Đã xóa ảnh đại diện.', 'info');
+      await reloadApp();
+    } catch (err) {
+      showToast(err.message || 'Không thể xóa ảnh đại diện.', 'error');
+    }
+  });
 
   document.getElementById('profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -134,6 +269,7 @@ export function renderProfilePage(container, state, reloadApp) {
         ngay_nhap_ngu: ngayNhapNgu,
         trinh_do: fd.get('trinh_do'),
         dia_chi: fd.get('dia_chi'),
+        avatar: currentAvatar,
       });
       showToast('Đã cập nhật thông tin cá nhân!', 'success');
       await reloadApp();

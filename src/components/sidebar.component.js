@@ -6,6 +6,7 @@ import { escapeHtml, getInitials } from '../utils/format.util.js';
 
 export function renderSidebar(currentUser, activePage) {
   const isAdmin = currentUser.admin === 1;
+  const avatarSrc = currentUser.profile?.avatar || currentUser.avatar || '';
 
   const menuItems = [
     { id: 'dashboard', label: 'Trang chủ', icon: 'fa-chart-pie' },
@@ -62,20 +63,15 @@ export function renderSidebar(currentUser, activePage) {
       .join('')}
       </nav>
 
-      <!-- Mode Indicator -->
-      <div class="px-4 pb-3">
-        <div class="px-3 py-2 rounded-xl bg-slate-800/80 border border-slate-700/70 flex items-center gap-2 text-xs">
-          <span class="w-2 h-2 rounded-full ${APP_CONFIG.USE_FIREBASE ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
-          <span class="text-slate-300 font-medium">${APP_CONFIG.USE_FIREBASE ? 'Firebase Cloud' : 'Chế độ Local Demo'}</span>
-        </div>
-      </div>
-
       <!-- User Footer -->
       <div class="p-4 border-t border-slate-800 bg-slate-950/40">
         <div class="flex items-center gap-3 mb-3">
-          <div class="w-9 h-9 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 font-bold text-xs flex items-center justify-center shrink-0">
-            ${escapeHtml(getInitials(currentUser.profile.ho_ten || currentUser.email))}
-          </div>
+          ${avatarSrc
+      ? `<img src="${escapeHtml(avatarSrc)}" alt="Ảnh đại diện" class="w-9 h-9 rounded-full object-cover border border-emerald-500/40 shrink-0" />`
+      : `<div class="w-9 h-9 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 font-bold text-xs flex items-center justify-center shrink-0">
+                  ${escapeHtml(getInitials(currentUser.profile.ho_ten || currentUser.email))}
+                </div>`
+    }
           <div class="min-w-0 flex-1">
             <p class="text-sm font-semibold text-white truncate">${escapeHtml(currentUser.profile.ho_ten || 'Chưa cập nhật')}</p>
             <p class="text-xs text-slate-400 truncate">${isAdmin ? 'Quản trị viên (Admin)' : escapeHtml(currentUser.profile.chuc_vu || 'Thành viên')}</p>

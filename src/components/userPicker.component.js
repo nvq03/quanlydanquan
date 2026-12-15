@@ -1,6 +1,6 @@
 /**
  * Component Tìm kiếm & Chọn nhân sự (User Search Picker).
- * Dùng chung trong trang Giao công việc (hỗ trợ chọn nhiều + Chọn tất cả) và Ghi lỗi vi phạm (chọn 1).
+ * Dùng chung trong trang Giao công việc (thêm & chỉnh sửa), Lịch nhiệm vụ và Ghi lỗi vi phạm.
  */
 import { escapeHtml, getInitials } from '../utils/format.util.js';
 
@@ -17,19 +17,33 @@ function normalizeSearch(str) {
 export function mountUserPicker(
   containerId,
   users = [],
-  { placeholder = 'Nhập tên, email hoặc chức vụ để tìm...', onChange = null, multiple = false } = {}
+  {
+    placeholder = 'Nhập tên, email hoặc chức vụ để tìm...',
+    onChange = null,
+    multiple = false,
+    initialSelected = [],
+  } = {}
 ) {
   const container = document.getElementById(containerId);
   if (!container) {
     return {
       getSelectedUid: () => '',
       getSelectedUids: () => [],
+      setSelectedUids: () => { },
       reset: () => { },
     };
   }
 
-  let selectedUid = '';
-  const selectedUids = new Set();
+  const initialList = Array.isArray(initialSelected)
+    ? initialSelected
+    : initialSelected
+      ? [initialSelected]
+      : [];
+
+  let selectedUid = !multiple && initialList[0] ? initialList[0] : '';
+  const selectedUids = new Set(
+    multiple ? initialList.filter((id) => users.some((u) => u.uid === id)) : []
+  );
 
   const notifyChange = () => {
     if (!onChange) return;
@@ -51,7 +65,7 @@ export function mountUserPicker(
           type="text"
           autocomplete="off"
           placeholder="${escapeHtml(placeholder)}"
-          class="picker-input w-full pl-10 ${multiple ? 'pr-28' : 'pr-9'} py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-brand-500 focus:ring-2 focus:ring-brand-100 outline-none transition"
+          class="picker-input w-full pl-10 ${multiple ? 'pr-28' : 'pr-9'} py-2.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none transition"
         />
         ${multiple && users.length > 0
       ? `<button
@@ -60,7 +74,7 @@ export function mountUserPicker(
               >
                 Chọn tất cả
               </button>`
-      : `<button type="button" class="picker-clear hidden absolute right-3 text-slate-400 hover:text-slate-600">
+      : `<button type="button" class="picker-clear hidden absolute right-3 text-slate-400 hover:text-slate-600" title="Xóa chọn">
                 <i class="fa-solid fa-circle-xmark"></i>
               </button>`
     }
@@ -76,6 +90,15 @@ export function mountUserPicker(
   const clearBtn = container.querySelector('.picker-clear');
   const quickAllBtn = container.querySelector('.picker-select-all-quick');
   const chipsContainer = container.querySelector('.picker-chips');
+
+  if (!multiple && selectedUid) {
+    const initialUser = users.find((u) => u.uid === selectedUid);
+    if (initialUser) {
+      hidden.value = selectedUid;
+      input.value = `${initialUser.profile?.ho_ten || initialUser.email} (${initialUser.profile?.chuc_vu || 'Thành viên'})`;
+      clearBtn?.classList.remove('hidden');
+    }
+  }
 
   function syncMultiState() {
     if (!multiple) return;
@@ -130,6 +153,8 @@ export function mountUserPicker(
     `;
   }
 
+  syncMultiState();
+
   function renderOptions(keyword = '') {
     const q = normalizeSearch(keyword);
     const filtered = users.filter((u) => {
@@ -179,7 +204,7 @@ export function mountUserPicker(
       .map((u) => {
         const isSelected = multiple ? selectedUids.has(u.uid) : u.uid === selectedUid;
         return `
-          <button type="button" data-uid="${escapeHtml(u.uid)}" class="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-brand-50 transition ${isSelected ? 'bg-brand-50/70' : ''
+          <button type="button" data-uid="${escapeHtml(u.uid)}" class="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-emerald-50/60 transition ${isSelected ? 'bg-emerald-50/50' : ''
           }">
             ${multiple
             ? `<span class="w-5 h-5 rounded-md flex items-center justify-center text-xs shrink-0 ${isSelected
@@ -190,7 +215,7 @@ export function mountUserPicker(
                   </span>`
             : ''
           }
-            <div class="w-8 h-8 rounded-full bg-brand-100 text-brand-700 font-bold text-xs flex items-center justify-center shrink-0">
+            <div class="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
               ${escapeHtml(getInitials(u.profile?.ho_ten || u.email))}
             </div>
             <div class="min-w-0 flex-1">
@@ -198,6 +223,7 @@ export function mountUserPicker(
               <p class="text-xs text-slate-500 truncate">${escapeHtml(u.profile?.chuc_vu || 'Thành viên')} • ${escapeHtml(u.email)}</p>
             </div>
             ${u.admin === 1 ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-700">Admin</span>' : ''}
+            ${!multiple && isSelected ? '<i class="fa-solid fa-check text-emerald-600 text-xs shrink-0"></i>' : ''}
           </button>
         `;
       })
@@ -281,6 +307,9 @@ export function mountUserPicker(
   });
 
   input.addEventListener('focus', () => {
+    if (!multiple && selectedUid) {
+      input.select();
+    }
     renderOptions(!multiple && selectedUid ? '' : input.value);
     dropdown.classList.remove('hidden');
   });
@@ -306,6 +335,8 @@ export function mountUserPicker(
     hidden.value = '';
     input.value = '';
     clearBtn.classList.add('hidden');
+    renderOptions('');
+    dropdown.classList.remove('hidden');
     input.focus();
   });
 
@@ -322,6 +353,18 @@ export function mountUserPicker(
   return {
     getSelectedUid: () => (multiple ? [...selectedUids][0] || '' : selectedUid),
     getSelectedUids: () => (multiple ? [...selectedUids] : selectedUid ? [selectedUid] : []),
+    setSelectedUids: (uids = []) => {
+      selectedUids.clear();
+      (Array.isArray(uids) ? uids : [uids]).forEach((id) => {
+        if (users.some((u) => u.uid === id)) {
+          selectedUids.add(id);
+        }
+      });
+      syncMultiState();
+      if (!dropdown.classList.contains('hidden')) {
+        renderOptions(input.value);
+      }
+    },
     reset: () => {
       selectedUid = '';
       selectedUids.clear();
