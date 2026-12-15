@@ -1,374 +1,720 @@
 /**
-- Trang Tổng quan (Dashboard).
+- Trang Tổng quan đơn vị (Dashboard)
+- - Hiển thị số liệu quân số, công việc, đơn nghỉ phép, lỗi vi phạm, lịch sắp tới & công việc trong ngày.
+- - Hỗ trợ nhấn trực tiếp vào từng công việc trong mục "Công việc hôm nay" để xem chi tiết nội dung, hình ảnh đính kèm & cập nhật hoàn thành.
  */
-import { escapeHtml, formatDateTime, renderWorkStatusBadge, renderLeaveFlagBadge } from '../utils/format.util.js';
+import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
+import { dbAdapter } from '../services/storage.adapter.js';
+import { taskService } from '../services/task.service.js';
+import { openModal } from '../components/modal.component.js';
+import {
+  escapeHtml,
+  formatDateTime,
+  renderLeaveFlagBadge,
+  renderWorkStatusBadge,
+} from '../utils/format.util.js';
+import { showToast } from '../utils/toast.util.js';
+import {
+  formatISOToVNDate,
+  mountVNDateTimeControls,
+  parseVNDateToISO,
+  renderVNDateField,
+} from '../utils/vn-datetime.util.js';
 
-function getVietnamTodayISO() {
+function getTodayVNInfo() {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Ho_Chi_Minh',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
   }).formatToParts(new Date());
 
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return `${map.year}-${map.month}-${map.day}`;
+  const hour = map.hour === '24' ? '00' : map.hour;
+  const isoDate = `${map.year}-${map.month}-${map.day}`;
+  return {
+    isoDate,
+    vnDate: `${map.day}/${map.month}/${map.year}`,
+    isoDateTime: `${isoDate}T${hour}:${map.minute}`,
+  };
 }
 
-function parseVNDateToISO(vnDateStr) {
-  const match = String(vnDateStr || '')
-    .trim()
-    .match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (!match) return null;
-
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = Number(match[3]);
-
-  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1) {
-    return null;
+function getTaskAssigneeUids(task) {
+  if (Array.isArray(task?.uids) && task.uids.length > 0) {
+    return [...new Set(task.uids.filter(Boolean))];
   }
-
-  const maxDay = new Date(year, month, 0).getDate();
-  if (day > maxDay) return null;
-
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return task?.uid ? [task.uid] : [];
 }
 
-function formatISOToVNDate(isoStr) {
-  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return String(isoStr || '');
-  return `${m[3]}/${m[2]}/${m[1]}`;
+function getTaskImages(task) {
+  if (!Array.isArray(task?.images)) return [];
+  return task.images.filter((src) => typeof src === 'string' && src.trim().length > 0);
 }
 
-function getTaskAssignedISO(task) {
-  if (task?.assigned_date) {
-    const raw = String(task.assigned_date).trim();
-    const isoMatch = raw.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (isoMatch) return isoMatch[1];
-
-    const vnMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-    if (vnMatch) return `${vnMatch[3]}-${vnMatch[2]}-${vnMatch[1]}`;
-  }
-
-  if (task?.created_at) {
-    const d = new Date(task.created_at);
-    if (!Number.isNaN(d.getTime())) {
-      const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Asia/Ho_Chi_Minh',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).formatToParts(d);
-      const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-      return `${map.year}-${map.month}-${map.day}`;
-    }
-  }
-
-  return '';
-}
-
-function bindVNDateInput(textInput, nativePickerInput, onChangeCallback) {
-  if (!textInput) return;
-
-  textInput.addEventListener('input', () => {
-    const digits = textInput.value.replace(/\D/g, '').slice(0, 8);
-    let formatted = digits;
-    if (digits.length > 4) {
-      formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-    } else if (digits.length > 2) {
-      formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
-    }
-    textInput.value = formatted;
-
-    if (nativePickerInput) {
-      const iso = parseVNDateToISO(formatted);
-      nativePickerInput.value = iso || '';
-    }
-    onChangeCallback?.();
+function formatAssigneesSummary(assigneeUids, users) {
+  if (!assigneeUids || assigneeUids.length === 0) return 'Chưa phân công';
+  const names = assigneeUids.map((uid) => {
+    const u = users.find((x) => x.uid === uid);
+    return u?.profile?.ho_ten || u?.email || uid;
   });
 
-  if (nativePickerInput) {
-    nativePickerInput.addEventListener('change', () => {
-      if (nativePickerInput.value) {
-        textInput.value = formatISOToVNDate(nativePickerInput.value);
-      } else {
-        textInput.value = '';
-      }
-      onChangeCallback?.();
-    });
+  if (users.length > 1 && names.length >= users.length) {
+    return `Tất cả lực lượng (${names.length} đồng chí)`;
   }
+
+  return names.join(', ');
+}
+
+function formatAssignedShort(rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return '';
+  return formatISOToVNDate(str);
+}
+
+function formatAssignedDetail(rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return '—';
+  if (str.includes('T')) return formatDateTime(str);
+  return formatISOToVNDate(str);
+}
+
+async function syncUserWorkStatusByUid(uid, state) {
+  if (!uid) return;
+  const allTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
+  const userTasks = allTasks.filter((t) => getTaskAssigneeUids(t).includes(uid));
+
+  let nextWorkStatus = WORK_STATUS.NONE;
+  if (userTasks.some((t) => t.status === WORK_STATUS.IN_PROGRESS)) {
+    nextWorkStatus = WORK_STATUS.IN_PROGRESS;
+  } else if (userTasks.some((t) => t.status === WORK_STATUS.DONE)) {
+    nextWorkStatus = WORK_STATUS.DONE;
+  }
+
+  await dbAdapter.updateById(COLLECTIONS.USERS, uid, { cong_viec: nextWorkStatus }, 'uid');
+
+  if (state?.currentUser?.uid === uid) {
+    state.currentUser.cong_viec = nextWorkStatus;
+  }
+  const targetUser = (state?.users || []).find((u) => u.uid === uid);
+  if (targetUser) {
+    targetUser.cong_viec = nextWorkStatus;
+  }
+}
+
+/**
+ * Xem phóng to hình ảnh toàn màn hình (Lightbox)
+ */
+function openImageLightbox(images, startIndex = 0) {
+  if (!Array.isArray(images) || images.length === 0) return;
+  let currentIndex = Math.max(0, Math.min(startIndex, images.length - 1));
+
+  const overlay = document.createElement('div');
+  overlay.className =
+    'fixed inset-0 z-[130] bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none';
+
+  const renderViewer = () => {
+    overlay.innerHTML = `
+      <div class="w-full max-w-5xl flex items-center justify-between text-white mb-3 px-1">
+        <span class="text-xs font-semibold bg-white/10 px-3 py-1.5 rounded-full">
+          Ảnh ${currentIndex + 1} / ${images.length}
+        </span>
+        <button
+          type="button"
+          data-lightbox-close
+          class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
+          title="Đóng xem ảnh"
+        >
+          <i class="fa-solid fa-xmark text-base"></i>
+        </button>
+      </div>
+
+      <div class="relative flex-1 w-full max-w-5xl flex items-center justify-center min-h-0">
+        ${images.length > 1
+        ? `
+          <button
+            type="button"
+            data-lightbox-prev
+            class="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center transition"
+            title="Ảnh trước"
+          >
+            <i class="fa-solid fa-chevron-left"></i>
+          </button>
+        `
+        : ''
+      }
+
+        <img
+          src="${escapeHtml(images[currentIndex])}"
+          alt="Ảnh chi tiết công việc ${currentIndex + 1}"
+          class="max-h-[82vh] max-w-full object-contain rounded-xl shadow-2xl"
+        />
+
+        ${images.length > 1
+        ? `
+          <button
+            type="button"
+            data-lightbox-next
+            class="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center transition"
+            title="Ảnh tiếp theo"
+          >
+            <i class="fa-solid fa-chevron-right"></i>
+          </button>
+        `
+        : ''
+      }
+      </div>
+    `;
+  };
+
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    overlay.remove();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      cleanup();
+    } else if (e.key === 'ArrowLeft' && images.length > 1) {
+      currentIndex = (currentIndex - 1 + images.length) % images.length;
+      renderViewer();
+    } else if (e.key === 'ArrowRight' && images.length > 1) {
+      currentIndex = (currentIndex + 1) % images.length;
+      renderViewer();
+    }
+  };
+
+  overlay.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target === overlay || e.target.closest('[data-lightbox-close]')) {
+      cleanup();
+      return;
+    }
+    if (e.target.closest('[data-lightbox-prev]')) {
+      currentIndex = (currentIndex - 1 + images.length) % images.length;
+      renderViewer();
+      return;
+    }
+    if (e.target.closest('[data-lightbox-next]')) {
+      currentIndex = (currentIndex + 1) % images.length;
+      renderViewer();
+    }
+  });
+
+  document.addEventListener('keydown', onKeyDown);
+  renderViewer();
+  document.body.appendChild(overlay);
 }
 
 export function renderDashboardPage(container, state, navigate) {
-  const { currentUser, users, tasks, events, leaves, violations } = state;
+  const { currentUser, users = [], tasks = [], events = [], leaves = [], violations = [] } = state;
   const isAdmin = currentUser.admin === 1;
-  const todayISO = getVietnamTodayISO();
-  const todayVN = formatISOToVNDate(todayISO);
+  const todayVN = getTodayVNInfo();
 
-  const myTasks = isAdmin ? tasks : tasks.filter((t) => t.uid === currentUser.uid);
-  const inProgressTasks = myTasks.filter((t) => t.status === 'đang xử lý');
-  const pendingLeaves = isAdmin
-    ? leaves.filter((l) => l.status === 'pending')
-    : leaves.filter((l) => l.uid === currentUser.uid && l.status === 'pending');
-  const myViolations = isAdmin ? violations : violations.filter((v) => v.uid === currentUser.uid);
-  const upcomingEvents = events.slice(0, 4);
+  const visibleTasks = isAdmin
+    ? tasks
+    : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
 
-  const cards = [
-    {
-      label: isAdmin ? 'Tổng quân số' : 'Trạng thái công tác',
-      value: isAdmin ? `${users.length} người` : currentUser.nghi_phep === 1 ? 'Nghỉ phép' : 'Đang trực',
-      sub: isAdmin ? `${users.filter((u) => u.nghi_phep === 1).length} đang nghỉ phép` : `Mã: ${currentUser.nghi_phep}`,
-      icon: 'fa-users',
-      color: 'from-emerald-500 to-teal-600',
-      nav: isAdmin ? 'users' : 'profile',
-    },
-    {
-      label: isAdmin ? 'Công việc đang xử lý' : 'Việc cần làm của tôi',
-      value: `${inProgressTasks.length} việc`,
-      sub: `Tổng cộng ${myTasks.length} công việc`,
-      icon: 'fa-list-check',
-      color: 'from-amber-500 to-orange-500',
-      nav: 'tasks',
-    },
-    {
-      label: 'Đơn nghỉ phép chờ duyệt',
-      value: `${pendingLeaves.length} đơn`,
-      sub: isAdmin ? 'Cần chỉ huy xét duyệt' : 'Đơn của bạn đang chờ',
-      icon: 'fa-plane-departure',
-      color: 'from-sky-500 to-blue-600',
-      nav: 'leaves',
-    },
-    {
-      label: isAdmin ? 'Lỗi vi phạm đã ghi' : 'Lỗi vi phạm cá nhân',
-      value: `${myViolations.length} lượt`,
-      sub: 'Theo dõi kỷ luật đơn vị',
-      icon: 'fa-triangle-exclamation',
-      color: 'from-rose-500 to-red-600',
-      nav: 'violations',
-    },
-  ];
+  const onLeaveCount = users.filter((u) => Number(u.nghi_phep) === 1).length;
+  const inProgressTasksCount = visibleTasks.filter(
+    (t) => t.status === WORK_STATUS.IN_PROGRESS
+  ).length;
+  const pendingLeavesCount = (
+    isAdmin ? leaves : leaves.filter((l) => l.uid === currentUser.uid)
+  ).filter((l) => !l.status || l.status === 'pending').length;
+  const visibleViolationsCount = (
+    isAdmin ? violations : violations.filter((v) => v.uid === currentUser.uid)
+  ).length;
+
+  const upcomingEvents = [...events]
+    .filter((ev) => !ev.start_time || String(ev.start_time) >= todayVN.isoDate)
+    .sort((a, b) => String(a.start_time || '').localeCompare(String(b.start_time || '')))
+    .slice(0, 4);
+
+  const displayEvents = upcomingEvents.length > 0 ? upcomingEvents : events.slice(0, 4);
 
   container.innerHTML = `
     <div class="space-y-6 animate-fade-in">
-      <!-- Welcome Banner -->
-      <div class="rounded-2xl bg-gradient-to-r from-slate-900 via-emerald-900 to-teal-800 text-white p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
-        <div>
-          <p class="text-xs font-semibold uppercase tracking-wider text-emerald-300">Xin chào, ${escapeHtml(currentUser.profile.chuc_vu || 'Thành viên')}</p>
-          <h3 class="text-2xl font-bold mt-1">${escapeHtml(currentUser.profile.ho_ten || currentUser.email)}</h3>
-          <div class="flex flex-wrap items-center gap-2 mt-3">
-            ${renderLeaveFlagBadge(currentUser.nghi_phep)}
-            ${renderWorkStatusBadge(currentUser.cong_viec)}
-          </div>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button data-go="tasks" class="px-4 py-2.5 rounded-xl bg-white text-slate-900 font-semibold text-xs hover:bg-emerald-50 transition">
-            <i class="fa-solid fa-list-check mr-1.5 text-emerald-600"></i>${isAdmin ? 'Giao công việc' : 'Xem việc của tôi'}
-          </button>
-          <button data-go="events" class="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs border border-white/15 transition">
-            <i class="fa-solid fa-calendar-days mr-1.5"></i>Lịch nhiệm vụ
-          </button>
-        </div>
-      </div>
-
-      <!-- KPI Cards -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        ${cards
-      .map(
-        (c) => `
-          <button data-go="${c.nav}" class="text-left bg-white rounded-2xl p-5 border border-slate-200 hover:border-emerald-300 hover:shadow-md transition group">
-            <div class="flex items-start justify-between">
-              <div>
-                <p class="text-xs font-medium text-slate-500">${c.label}</p>
-                <p class="text-2xl font-extrabold text-slate-900 mt-1.5">${c.value}</p>
-                <p class="text-xs text-slate-400 mt-1">${c.sub}</p>
-              </div>
-              <div class="w-11 h-11 rounded-xl bg-gradient-to-br ${c.color} text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
-                <i class="fa-solid ${c.icon}"></i>
-              </div>
+      <!-- Banner chào mừng -->
+      <div class="rounded-2xl bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 text-white p-5 sm:p-7 shadow-md">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="space-y-1.5">
+            <p class="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-emerald-200/90">
+              XIN CHÀO, ${escapeHtml(currentUser.profile?.chuc_vu || (isAdmin ? 'CHỈ HUY ĐƠN VỊ' : 'CHIẾN SĨ DÂN QUÂN'))}
+            </p>
+            <h3 class="text-xl sm:text-2xl font-extrabold tracking-tight">
+              ${escapeHtml(currentUser.profile?.ho_ten || currentUser.email)}
+            </h3>
+            <div class="flex flex-wrap items-center gap-2 pt-1.5">
+              ${renderLeaveFlagBadge(currentUser.nghi_phep)}
+              ${renderWorkStatusBadge(currentUser.cong_viec)}
             </div>
-          </button>
-        `
-      )
-      .join('')}
-      </div>
-
-      <!-- Two Column Overview -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Upcoming Events -->
-        <div class="bg-white rounded-2xl border border-slate-200 p-5">
-          <div class="flex items-center justify-between mb-4">
-            <h4 class="font-bold text-slate-900"><i class="fa-solid fa-calendar-check text-emerald-600 mr-2"></i>Nhiệm vụ & Sự kiện sắp tới</h4>
-            <button data-go="events" class="text-xs font-semibold text-emerald-600 hover:underline">Xem tất cả</button>
-          </div>
-          ${upcomingEvents.length === 0
-      ? '<p class="text-sm text-slate-400 py-8 text-center">Chưa có nhiệm vụ hoặc sự kiện nào.</p>'
-      : `<div class="space-y-3">
-                ${upcomingEvents
-        .map(
-          (ev) => `
-                  <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-start justify-between gap-3">
-                    <div>
-                      <span class="inline-block text-[11px] font-bold px-2 py-0.5 rounded-md mb-1 ${ev.type === 'Nhiệm vụ' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-700'
-            }">${escapeHtml(ev.type)}</span>
-                      <p class="text-sm font-semibold text-slate-800">${escapeHtml(ev.title)}</p>
-                      <p class="text-xs text-slate-500 mt-1"><i class="fa-regular fa-clock mr-1"></i>${formatDateTime(ev.start_time)}${ev.location ? ` • <i class="fa-solid fa-location-dot ml-1 mr-1"></i>${escapeHtml(ev.location)}` : ''
-            }</p>
-                    </div>
-                  </div>
-                `
-        )
-        .join('')}
-              </div>`
-    }
-        </div>
-
-        <!-- Tasks by Date (Default: Today) -->
-        <div class="bg-white rounded-2xl border border-slate-200 p-5">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div class="flex items-center gap-2">
-              <h4 class="font-bold text-slate-900">
-                <i class="fa-solid fa-clipboard-list text-amber-500 mr-2"></i><span id="dashboard-tasks-title">Công việc hôm nay</span>
-              </h4>
-              <span id="dashboard-tasks-count" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">0</span>
-            </div>
-            <button data-go="tasks" class="text-xs font-semibold text-emerald-600 hover:underline shrink-0">Quản lý</button>
           </div>
 
-          <!-- Thanh chọn / tìm kiếm công việc theo ngày tháng năm -->
-          <div class="flex flex-wrap items-center gap-2 mb-4 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
-            <label for="dashboard-task-date" class="text-xs font-medium text-slate-500 whitespace-nowrap">
-              <i class="fa-regular fa-calendar mr-1 text-emerald-600"></i>Ngày giao:
-            </label>
-            <div class="relative flex-1 min-w-[135px] max-w-[165px]">
-              <input
-                id="dashboard-task-date"
-                type="text"
-                inputmode="numeric"
-                maxlength="10"
-                value="${todayVN}"
-                placeholder="dd/mm/yyyy"
-                title="Nhập hoặc chọn ngày giao việc (dd/mm/yyyy)"
-                class="w-full pl-3 pr-8 py-1.5 text-xs font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
-              />
-              <input id="dashboard-task-date-picker" type="date" value="${todayISO}" tabindex="-1" class="sr-only" />
-              <button
-                type="button"
-                data-open-picker="dashboard-task-date-picker"
-                title="Mở lịch chọn ngày"
-                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-600 transition"
-              >
-                <i class="fa-regular fa-calendar-days text-xs"></i>
-              </button>
-            </div>
+          <div class="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              id="dashboard-task-today-btn"
-              class="hidden px-2.5 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-xs font-semibold transition"
+              data-dash-nav="tasks"
+              class="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-950 text-xs sm:text-sm font-bold shadow-sm transition inline-flex items-center gap-2"
             >
-              Hôm nay
+              <i class="fa-solid fa-list-check text-emerald-700"></i>
+              <span>${isAdmin ? 'Giao công việc' : 'Công việc của tôi'}</span>
+            </button>
+            <button
+              type="button"
+              data-dash-nav="events"
+              class="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 text-xs sm:text-sm font-semibold transition inline-flex items-center gap-2"
+            >
+              <i class="fa-solid fa-calendar-days"></i>
+              <span>Lịch nhiệm vụ</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Thẻ thống kê tổng quan -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs font-medium text-slate-500">Tổng quân số</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-1">${users.length} người</p>
+            <p class="text-xs text-slate-400 mt-1">${onLeaveCount} đang nghỉ phép</p>
+          </div>
+          <span class="w-11 h-11 rounded-xl bg-emerald-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
+            <i class="fa-solid fa-users"></i>
+          </span>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs font-medium text-slate-500">Công việc đang xử lý</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-1">${inProgressTasksCount} việc</p>
+            <p class="text-xs text-slate-400 mt-1">Tổng cộng ${visibleTasks.length} công việc</p>
+          </div>
+          <span class="w-11 h-11 rounded-xl bg-amber-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
+            <i class="fa-solid fa-list-check"></i>
+          </span>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs font-medium text-slate-500">Đơn nghỉ phép chờ duyệt</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-1">${pendingLeavesCount} đơn</p>
+            <p class="text-xs text-slate-400 mt-1">${isAdmin ? 'Cần chỉ huy xét duyệt' : 'Đơn của cá nhân'}</p>
+          </div>
+          <span class="w-11 h-11 rounded-xl bg-sky-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
+            <i class="fa-solid fa-plane-departure"></i>
+          </span>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs font-medium text-slate-500">Lỗi vi phạm đã ghi</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-1">${visibleViolationsCount} lượt</p>
+            <p class="text-xs text-slate-400 mt-1">Theo dõi kỷ luật đơn vị</p>
+          </div>
+          <span class="w-11 h-11 rounded-xl bg-rose-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+          </span>
+        </div>
+      </div>
+
+      <!-- Khối 2 cột: Nhiệm vụ & Sự kiện sắp tới + Công việc hôm nay -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Cột trái: Nhiệm vụ & Sự kiện sắp tới -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 flex flex-col">
+          <div class="flex items-center justify-between gap-2 mb-4">
+            <h4 class="text-base font-bold text-slate-900 flex items-center gap-2">
+              <i class="fa-solid fa-calendar-days text-emerald-600"></i>
+              <span>Nhiệm vụ & Sự kiện sắp tới</span>
+            </h4>
+            <button
+              type="button"
+              data-dash-nav="events"
+              class="text-xs font-bold text-emerald-700 hover:text-emerald-800 transition"
+            >
+              Xem tất cả
             </button>
           </div>
 
-          <div id="dashboard-tasks-list"></div>
+          ${displayEvents.length === 0
+      ? '<div class="flex-1 flex items-center justify-center py-10 text-sm text-slate-400">Chưa có nhiệm vụ hay sự kiện sắp tới.</div>'
+      : `<div class="space-y-3">
+                  ${displayEvents
+        .map(
+          (ev) => `
+                    <div
+                      data-dash-nav="events"
+                      class="p-4 rounded-xl border border-slate-200/90 hover:border-emerald-300 bg-slate-50/50 hover:bg-emerald-50/20 transition cursor-pointer space-y-1.5"
+                    >
+                      <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${ev.type === 'Nhiệm vụ'
+              ? 'bg-amber-100 text-amber-800'
+              : 'bg-indigo-100 text-indigo-700'
+            }">
+                        ${escapeHtml(ev.type || 'Sự kiện')}
+                      </span>
+                      <p class="font-bold text-sm text-slate-900">${escapeHtml(ev.title)}</p>
+                      <p class="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span><i class="fa-regular fa-clock mr-1 text-slate-400"></i>${formatDateTime(ev.start_time)}</span>
+                        ${ev.location
+              ? `<span>• <i class="fa-solid fa-location-dot mr-1 text-rose-400"></i>${escapeHtml(ev.location)}</span>`
+              : ''
+            }
+                      </p>
+                    </div>
+                  `
+        )
+        .join('')}
+                </div>`
+    }
+        </div>
+
+        <!-- Cột phải: Công việc hôm nay (nhấn vào từng công việc để xem chi tiết + hình ảnh) -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 flex flex-col">
+          <div class="flex items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2">
+              <h4 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                <i class="fa-solid fa-clipboard-list text-amber-500"></i>
+                <span>Công việc hôm nay</span>
+              </h4>
+              <span
+                id="dash-today-tasks-badge"
+                class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
+              >0</span>
+            </div>
+            <button
+              type="button"
+              data-dash-nav="tasks"
+              class="text-xs font-bold text-emerald-700 hover:text-emerald-800 transition"
+            >
+              Quản lý
+            </button>
+          </div>
+
+          <!-- Bộ lọc Ngày giao -->
+          <div class="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 flex flex-wrap items-center gap-2.5 mb-4">
+            <label for="dash-task-date" class="text-xs font-semibold text-slate-600 flex items-center gap-1.5 whitespace-nowrap">
+              <i class="fa-regular fa-calendar-check text-emerald-600"></i>
+              <span>Ngày giao:</span>
+            </label>
+            <div class="w-40">
+              ${renderVNDateField({
+      id: 'dash-task-date',
+      defaultToToday: true,
+    })}
+            </div>
+            <span class="text-[11px] text-slate-400 ml-auto hidden sm:inline">Nhấn vào việc để xem chi tiết</span>
+          </div>
+
+          <div id="dash-today-tasks-list" class="space-y-3"></div>
         </div>
       </div>
     </div>
   `;
 
-  const titleEl = document.getElementById('dashboard-tasks-title');
-  const countEl = document.getElementById('dashboard-tasks-count');
-  const dateInput = document.getElementById('dashboard-task-date');
-  const datePickerInput = document.getElementById('dashboard-task-date-picker');
-  const todayBtn = document.getElementById('dashboard-task-today-btn');
-  const tasksListEl = document.getElementById('dashboard-tasks-list');
+  mountVNDateTimeControls(container);
 
-  function renderTasksByDate() {
-    const rawDate = dateInput?.value?.trim() || '';
-    const isoDate = parseVNDateToISO(rawDate);
-    const isToday = isoDate === todayISO;
+  /**
+   * Modal Xem chi tiết công việc (hiển thị mô tả, người nhận, thời gian, hình ảnh phóng to & nút cập nhật trạng thái)
+   */
+  function openTaskDetailModal(task) {
+    const assigneeUids = getTaskAssigneeUids(task);
+    const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
+    const taskImages = getTaskImages(task);
+    const isDone = task.status === WORK_STATUS.DONE;
+    const assignedDateLabel = task.assigned_date
+      ? formatAssignedDetail(task.assigned_date)
+      : task.created_at
+        ? formatISOToVNDate(task.created_at)
+        : '—';
 
-    todayBtn?.classList.toggle('hidden', isToday);
+    const modal = openModal({
+      title: 'Chi tiết công việc',
+      bodyHtml: `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="text-base sm:text-lg font-extrabold text-slate-900">${escapeHtml(task.title || '')}</h4>
+            ${renderWorkStatusBadge(task.status)}
+          </div>
 
-    let filteredTasks = [];
-    if (!rawDate) {
-      if (titleEl) titleEl.textContent = 'Tất cả công việc';
-      filteredTasks = myTasks;
-    } else if (isoDate) {
-      if (titleEl) {
-        titleEl.textContent = isToday ? 'Công việc hôm nay' : `Công việc ngày ${rawDate}`;
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
+            <div class="sm:col-span-2">
+              <span class="text-slate-400 block mb-0.5">Nhân sự thực hiện</span>
+              <span class="font-semibold text-slate-800">
+                <i class="fa-solid ${assigneeUids.length > 1 ? 'fa-users' : 'fa-user'} mr-1.5 text-emerald-600"></i>${escapeHtml(assigneesLabel)}
+              </span>
+            </div>
+            <div>
+              <span class="text-slate-400 block mb-0.5">Thời gian giao việc</span>
+              <span class="font-semibold text-slate-800">
+                <i class="fa-regular fa-calendar-check mr-1.5 text-sky-600"></i>${escapeHtml(assignedDateLabel)}
+              </span>
+            </div>
+            <div>
+              <span class="text-slate-400 block mb-0.5">Hạn hoàn thành</span>
+              <span class="font-semibold text-slate-800">
+                <i class="fa-regular fa-clock mr-1.5 text-amber-600"></i>${formatDateTime(task.deadline)}
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1.5">Nội dung / Mô tả chi tiết</label>
+            <div class="p-3.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-700 leading-relaxed whitespace-pre-line">${task.description
+          ? escapeHtml(task.description)
+          : '<span class="text-slate-400 italic text-xs">Không có mô tả chi tiết cho công việc này.</span>'
+        }</div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <label class="block text-xs font-bold text-slate-700">
+                Hình ảnh đính kèm (${taskImages.length})
+              </label>
+              ${taskImages.length > 0
+          ? '<span class="text-[11px] text-slate-400">Nhấn vào ảnh để xem phóng to</span>'
+          : ''
+        }
+            </div>
+            ${taskImages.length > 0
+          ? `
+              <div id="dash-detail-images-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                ${taskImages
+            .map(
+              (src, idx) => `
+                  <button
+                    type="button"
+                    data-zoom-dash-img="${idx}"
+                    class="group relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                  >
+                    <img
+                      src="${escapeHtml(src)}"
+                      alt="Hình ảnh công việc ${idx + 1}"
+                      class="w-full h-full object-cover group-hover:scale-105 transition duration-200"
+                    />
+                    <span class="absolute inset-0 bg-slate-900/35 text-white text-xs font-semibold flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                      <i class="fa-solid fa-magnifying-glass-plus mr-1"></i>Phóng to
+                    </span>
+                  </button>
+                `
+            )
+            .join('')}
+              </div>
+            `
+          : `
+              <div class="p-4 rounded-xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
+                <i class="fa-regular fa-image text-lg mb-1 block"></i>
+                Công việc này không có hình ảnh đính kèm.
+              </div>
+            `
+        }
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              id="dash-detail-goto-tasks-btn"
+              class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+            >
+              <i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>Mở trang Công việc
+            </button>
+
+            <div class="flex items-center gap-2">
+              ${!isDone
+          ? `
+                <button
+                  type="button"
+                  id="dash-detail-complete-btn"
+                  class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                >
+                  <i class="fa-solid fa-check mr-1"></i>Hoàn thành
+                </button>
+              `
+          : `
+                <button
+                  type="button"
+                  id="dash-detail-reopen-btn"
+                  class="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
+                >
+                  <i class="fa-solid fa-rotate-left mr-1"></i>Mở lại
+                </button>
+              `
+        }
+              <button
+                type="button"
+                id="dash-detail-close-btn"
+                class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+
+    document.getElementById('dash-detail-images-grid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-zoom-dash-img]');
+      if (btn) {
+        openImageLightbox(taskImages, Number(btn.dataset.zoomDashImg));
       }
-      filteredTasks = myTasks.filter((t) => getTaskAssignedISO(t) === isoDate);
-    } else {
-      if (titleEl) titleEl.textContent = `Công việc ngày ${rawDate}`;
-      filteredTasks = myTasks.filter((t) =>
-        formatISOToVNDate(getTaskAssignedISO(t)).includes(rawDate)
-      );
+    });
+
+    document.getElementById('dash-detail-goto-tasks-btn')?.addEventListener('click', () => {
+      modal.close();
+      navigate('tasks');
+    });
+
+    document.getElementById('dash-detail-close-btn')?.addEventListener('click', () => {
+      modal.close();
+    });
+
+    document.getElementById('dash-detail-complete-btn')?.addEventListener('click', async () => {
+      try {
+        await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.DONE);
+        task.status = WORK_STATUS.DONE;
+        await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid, state)));
+        showToast('Đã xác nhận hoàn thành công việc!', 'success');
+        modal.close();
+        renderDashboardPage(container, state, navigate);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('dash-detail-reopen-btn')?.addEventListener('click', async () => {
+      try {
+        await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.IN_PROGRESS);
+        task.status = WORK_STATUS.IN_PROGRESS;
+        await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid, state)));
+        showToast('Đã chuyển công việc về trạng thái Đang xử lý.', 'info');
+        modal.close();
+        renderDashboardPage(container, state, navigate);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  const dateInput = document.getElementById('dash-task-date');
+  const datePickerInput = document.getElementById('dash-task-date-picker');
+  const tasksListEl = document.getElementById('dash-today-tasks-list');
+  const tasksBadgeEl = document.getElementById('dash-today-tasks-badge');
+
+  function renderTodayTasksList() {
+    if (!tasksListEl) return;
+
+    const rawDate = dateInput?.value?.trim() || '';
+    const isoFilter = parseVNDateToISO(rawDate);
+
+    const matchedTasks = visibleTasks.filter((t) => {
+      if (!rawDate) return true;
+      const assignedRaw = String(t.assigned_date || t.created_at || '');
+      const assignedVN = formatISOToVNDate(assignedRaw);
+      if (isoFilter) {
+        return assignedRaw.startsWith(isoFilter) || assignedVN.includes(rawDate);
+      }
+      return assignedVN.includes(rawDate);
+    });
+
+    if (tasksBadgeEl) {
+      tasksBadgeEl.textContent = String(matchedTasks.length);
     }
 
-    if (countEl) {
-      countEl.textContent = `${filteredTasks.length}`;
-    }
-
-    if (filteredTasks.length === 0) {
-      const emptyMsg = !rawDate
-        ? 'Hiện chưa có công việc nào được giao.'
-        : isToday
-          ? `Hôm nay (${todayVN}) chưa có công việc nào được giao.`
-          : `Không có công việc nào được giao vào ngày ${rawDate}.`;
-      tasksListEl.innerHTML = `<p class="text-sm text-slate-400 py-8 text-center">${escapeHtml(emptyMsg)}</p>`;
+    if (matchedTasks.length === 0) {
+      tasksListEl.innerHTML = `
+        <div class="py-10 text-center text-sm text-slate-400">
+          ${rawDate
+          ? `Hôm nay (${escapeHtml(rawDate)}) chưa có công việc nào được giao.`
+          : 'Chưa có công việc nào được giao.'
+        }
+        </div>
+      `;
       return;
     }
 
-    tasksListEl.innerHTML = `
-      <div class="space-y-3 max-h-[340px] overflow-y-auto pr-0.5">
-        ${filteredTasks
-        .map((t) => {
-          const assignee = users.find((u) => u.uid === t.uid);
-          const assignedISO = getTaskAssignedISO(t);
-          const assignedDateLabel = assignedISO ? formatISOToVNDate(assignedISO) : todayVN;
-          return `
-              <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-3">
-                <div class="min-w-0">
-                  <p class="text-sm font-semibold text-slate-800 truncate">${escapeHtml(t.title)}</p>
-                  <p class="text-xs text-slate-500 mt-0.5">
-                    ${isAdmin ? `Giao cho: <strong>${escapeHtml(assignee?.profile.ho_ten || t.uid)}</strong> • ` : ''}
-                    Ngày giao: <strong>${escapeHtml(assignedDateLabel)}</strong>${t.deadline ? ` • Hạn: ${formatDateTime(t.deadline)}` : ''}
-                  </p>
-                </div>
-                <div class="shrink-0">${renderWorkStatusBadge(t.status)}</div>
+    tasksListEl.innerHTML = matchedTasks
+      .map((t) => {
+        const assigneeUids = getTaskAssigneeUids(t);
+        const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
+        const taskImages = getTaskImages(t);
+        const isDone = t.status === WORK_STATUS.DONE;
+        const assignedDateLabel = formatAssignedShort(t.assigned_date || t.created_at);
+
+        return `
+          <div
+            data-dash-view-task="${escapeHtml(t.id)}"
+            role="button"
+            tabindex="0"
+            title="Nhấn để xem chi tiết công việc"
+            class="p-4 rounded-xl border border-slate-200/90 hover:border-emerald-300 bg-slate-50/50 hover:bg-emerald-50/25 flex items-center justify-between gap-3 transition cursor-pointer group"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="font-bold text-sm text-slate-900 group-hover:text-emerald-900 transition ${isDone ? 'line-through text-slate-500' : ''
+          }">
+                  ${escapeHtml(t.title)}
+                </p>
+                ${taskImages.length > 0
+            ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
+                        <i class="fa-regular fa-images"></i>${taskImages.length} ảnh
+                      </span>`
+            : ''
+          }
               </div>
-            `;
-        })
-        .join('')}
-      </div>
-    `;
+              <p class="text-xs text-slate-500 leading-relaxed">
+                Giao cho: <strong class="font-semibold text-slate-700">${escapeHtml(assigneesLabel)}</strong>
+                ${assignedDateLabel ? ` • Ngày giao: <strong class="font-semibold text-slate-700">${escapeHtml(assignedDateLabel)}</strong>` : ''}
+                ${t.deadline ? ` • Hạn: ${formatDateTime(t.deadline)}` : ''}
+              </p>
+            </div>
+
+            <div class="shrink-0 flex items-center gap-2">
+              ${renderWorkStatusBadge(t.status)}
+              <i class="fa-solid fa-chevron-right text-xs text-slate-300 group-hover:text-emerald-600 transition"></i>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
   }
 
-  renderTasksByDate();
+  renderTodayTasksList();
 
-  container.querySelectorAll('[data-open-picker]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const picker = document.getElementById(btn.dataset.openPicker);
-      if (!picker) return;
-      if (typeof picker.showPicker === 'function') {
-        picker.showPicker();
-      } else {
-        picker.focus();
-        picker.click();
-      }
+  dateInput?.addEventListener('input', renderTodayTasksList);
+  dateInput?.addEventListener('change', renderTodayTasksList);
+  datePickerInput?.addEventListener('change', renderTodayTasksList);
+
+  tasksListEl?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-dash-view-task]');
+    if (!card) return;
+    const targetTask = visibleTasks.find(
+      (t) => String(t.id) === String(card.dataset.dashViewTask)
+    );
+    if (targetTask) {
+      openTaskDetailModal(targetTask);
+    }
+  });
+
+  tasksListEl?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('[data-dash-view-task]');
+    if (!card) return;
+    e.preventDefault();
+    const targetTask = visibleTasks.find(
+      (t) => String(t.id) === String(card.dataset.dashViewTask)
+    );
+    if (targetTask) {
+      openTaskDetailModal(targetTask);
+    }
+  });
+
+  container.querySelectorAll('[data-dash-nav]').forEach((el) => {
+    el.addEventListener('click', () => {
+      navigate(el.getAttribute('data-dash-nav'));
     });
-  });
-
-  bindVNDateInput(dateInput, datePickerInput, renderTasksByDate);
-
-  todayBtn?.addEventListener('click', () => {
-    if (dateInput) dateInput.value = todayVN;
-    if (datePickerInput) datePickerInput.value = todayISO;
-    renderTasksByDate();
-  });
-
-  container.querySelectorAll('[data-go]').forEach((btn) => {
-    btn.addEventListener('click', () => navigate(btn.getAttribute('data-go')));
   });
 }

@@ -39,7 +39,7 @@ function fillInitialVNDate(id, rawVal) {
 /**
  * Cắt vuông giữa ảnh và nén về kích thước 256x256 JPEG (~20KB) để lưu nhanh lên Firebase
  */
-function compressAvatarImage(file, size = 256, quality = 0.82) {
+function compressAvatarImage(file, size = 160, quality = 0.72) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WEBP).'));
