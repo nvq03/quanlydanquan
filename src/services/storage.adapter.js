@@ -24,7 +24,24 @@ export async function getFirebaseClients() {
         ? appMod.getApp()
         : appMod.initializeApp(FIREBASE_CONFIG);
       const auth = authMod.getAuth(app);
-      const db = fsMod.getFirestore(app);
+
+      let db;
+      try {
+        db = fsMod.initializeFirestore(app, {
+          experimentalForceLongPolling: true,
+          localCache: fsMod.persistentLocalCache({
+            tabManager: fsMod.persistentMultipleTabManager(),
+          }),
+        });
+      } catch {
+        try {
+          db = fsMod.initializeFirestore(app, {
+            experimentalForceLongPolling: true,
+          });
+        } catch {
+          db = fsMod.getFirestore(app);
+        }
+      }
 
       try {
         await authMod.setPersistence(auth, authMod.browserLocalPersistence);

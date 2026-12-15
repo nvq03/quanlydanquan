@@ -25,6 +25,7 @@ import { renderUsersPage } from './pages/users.page.js';
 import { showToast } from './utils/toast.util.js';
 
 const appRoot = document.getElementById('app');
+const CACHE_PREFIX = 'qldq_state_cache_v1_';
 
 const state = {
   activePage: 'dashboard',
@@ -36,6 +37,50 @@ const state = {
   violations: [],
 };
 
+function readCachedState(uid) {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.currentUser || !Array.isArray(parsed?.users)) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeCachedState(uid, payload) {
+  if (!uid || !payload?.currentUser) return;
+  try {
+    localStorage.setItem(`${CACHE_PREFIX}${uid}`, JSON.stringify(payload));
+  } catch (_) {
+    // Nếu dung lượng ảnh đại diện Base64 vượt giới hạn localStorage, lưu bản rút gọn để vẫn mở nhanh
+    try {
+      const compactUsers = (payload.users || []).map((u) => ({
+        ...u,
+        profile: u.profile ? { ...u.profile, avatar: '' } : u.profile,
+      }));
+      localStorage.setItem(
+        `${CACHE_PREFIX}${uid}`,
+        JSON.stringify({
+          ...payload,
+          users: compactUsers,
+        })
+      );
+    } catch (_) { }
+  }
+}
+
+function hydrateState(data) {
+  state.currentUser = data.currentUser;
+  state.users = data.users || [];
+  state.tasks = data.tasks || [];
+  state.events = data.events || [];
+  state.leaves = data.leaves || [];
+  state.violations = data.violations || [];
+}
+
 function refreshPushButton(isOn) {
   const slot = document.getElementById('push-toggle-slot');
   if (slot) {
@@ -45,9 +90,8 @@ function refreshPushButton(isOn) {
 
 notificationService.onSubscriptionChange(refreshPushButton);
 
-async function loadAllData(uid) {
-  const [currentUser, users, tasks, events, leaves, violations] = await Promise.all([
-    userService.getFullUser(uid),
+async function loadAllData(uid, { fallbackUser = null } = {}) {
+  const [users, tasks, events, leaves, violations] = await Promise.all([
     userService.getAllUsersWithProfiles(),
     taskService.getAll(),
     eventService.getAll(),
@@ -55,17 +99,27 @@ async function loadAllData(uid) {
     violationService.getAll(),
   ]);
 
+  let currentUser = users.find((u) => u.uid === uid) || fallbackUser;
+  if (!currentUser) {
+    currentUser = await userService.getFullUser(uid);
+  }
+
   if (!currentUser) {
     await authService.logout();
     return false;
   }
 
-  state.currentUser = currentUser;
-  state.users = users;
-  state.tasks = tasks;
-  state.events = events;
-  state.leaves = leaves;
-  state.violations = violations;
+  const nextData = {
+    currentUser,
+    users,
+    tasks,
+    events,
+    leaves,
+    violations,
+  };
+
+  hydrateState(nextData);
+  writeCachedState(uid, nextData);
 
   // Chạy đồng bộ đơn nghỉ phép hết hạn ở chế độ nền, không chặn hiển thị trang Tổng quan
   leaveService.syncExpiredLeaves(users, leaves, currentUser).catch((err) => {
@@ -85,7 +139,7 @@ function renderActivePage() {
   if (!pageContainer) return;
 
   const reloadApp = async () => {
-    await loadAllData(state.currentUser.uid);
+    await loadAllData(state.currentUser.uid, { fallbackUser: state.currentUser });
     renderShell();
   };
 
@@ -112,6 +166,26 @@ function renderActivePage() {
       renderDashboardPage(pageContainer, state, navigate);
       break;
   }
+}
+
+function renderDashboardSkeleton() {
+  const pageContainer = document.getElementById('page-content');
+  if (!pageContainer) return;
+  pageContainer.innerHTML = `
+    <div class="space-y-6 animate-pulse">
+      <div class="h-32 rounded-2xl bg-emerald-900/15"></div>
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="h-24 rounded-2xl bg-slate-200/70"></div>
+        <div class="h-24 rounded-2xl bg-slate-200/70"></div>
+        <div class="h-24 rounded-2xl bg-slate-200/70"></div>
+        <div class="h-24 rounded-2xl bg-slate-200/70"></div>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="h-44 rounded-2xl bg-slate-200/70"></div>
+        <div class="h-44 rounded-2xl bg-slate-200/70"></div>
+      </div>
+    </div>
+  `;
 }
 
 function bindShellEvents() {
@@ -163,7 +237,7 @@ function bindShellEvents() {
   });
 }
 
-function renderShell() {
+function renderShell({ skipPageContent = false } = {}) {
   appRoot.innerHTML = `
     <div class="min-h-screen flex bg-slate-50">
       ${renderSidebar(state.currentUser, state.activePage)}
@@ -175,7 +249,11 @@ function renderShell() {
   `;
 
   bindShellEvents();
-  renderActivePage();
+  if (skipPageContent) {
+    renderDashboardSkeleton();
+  } else {
+    renderActivePage();
+  }
 }
 
 async function bootstrap() {
@@ -199,14 +277,50 @@ async function bootstrap() {
       return;
     }
 
-    const ok = await loadAllData(uid);
+    const cached = readCachedState(uid);
+    if (cached) {
+      // Hiển thị tức thì từ bộ nhớ đệm trên điện thoại (< 0.1s), đồng bộ dữ liệu mới ngầm phía sau
+      hydrateState(cached);
+      notificationService.init(uid);
+      renderShell();
+
+      loadAllData(uid, { fallbackUser: cached.currentUser })
+        .then((ok) => {
+          if (!ok) {
+            renderAuthPage(appRoot, bootstrap);
+            return;
+          }
+          const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+          if (!hasOpenModal && state.activePage === 'dashboard') {
+            renderShell();
+          }
+        })
+        .catch((err) => console.warn('Làm mới dữ liệu nền:', err));
+      return;
+    }
+
+    // Lần đăng nhập đầu tiên chưa có cache: tải trước thông tin cá nhân để mở khung giao diện ngay
+    const firstUser = await userService.getFullUser(uid);
+    if (!firstUser) {
+      await authService.logout();
+      renderAuthPage(appRoot, bootstrap);
+      return;
+    }
+
+    state.currentUser = firstUser;
+    notificationService.init(uid);
+    renderShell({ skipPageContent: true });
+
+    const ok = await loadAllData(uid, { fallbackUser: firstUser });
     if (!ok) {
       renderAuthPage(appRoot, bootstrap);
       return;
     }
 
-    notificationService.init(uid);
-    renderShell();
+    const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+    if (!hasOpenModal) {
+      renderShell();
+    }
   } catch (err) {
     console.error(err);
     showToast('Lỗi khởi động ứng dụng: ' + err.message, 'error');
