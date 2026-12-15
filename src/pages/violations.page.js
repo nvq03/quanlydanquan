@@ -4,10 +4,12 @@
 - - User: Xem các lỗi vi phạm của bản thân.
  */
 import { violationService } from '../services/violation.service.js';
+import { notificationService } from '../services/notification.service.js';
 import { mountUserPicker } from '../components/userPicker.component.js';
 import { escapeHtml, formatDate, renderSeverityBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
 import {
+  formatISOToVNDate,
   getVNDateValue,
   mountVNDateTimeControls,
   renderVNDateField,
@@ -102,7 +104,6 @@ export function renderViolationsPage(container, state, reloadApp) {
     </div>
   `;
 
-  // Kích hoạt bộ chọn ngày Việt Nam (dd/mm/yyyy + mở lịch)
   mountVNDateTimeControls(container);
 
   if (isAdmin) {
@@ -114,6 +115,12 @@ export function renderViolationsPage(container, state, reloadApp) {
       e.preventDefault();
       const fd = new FormData(e.target);
 
+      const violatorUid = picker.getSelectedUid();
+      if (!violatorUid) {
+        showToast('Vui lòng chọn lực lượng vi phạm.', 'error');
+        return;
+      }
+
       const violationDate = getVNDateValue('violation-date');
       if (!violationDate) {
         showToast('Ngày vi phạm không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
@@ -122,13 +129,25 @@ export function renderViolationsPage(container, state, reloadApp) {
 
       try {
         await violationService.createViolation({
-          uid: picker.getSelectedUid(),
+          uid: violatorUid,
           date: violationDate,
           severity: fd.get('severity'),
           content: fd.get('content'),
           action: fd.get('action'),
           recorded_by: currentUser.uid,
         });
+
+        // Gửi thông báo đẩy OneSignal cho Admin khi có lỗi vi phạm mới
+        const violator = users.find((u) => u.uid === violatorUid);
+        await notificationService.notifyViolationToAdmins({
+          users,
+          violatorName: violator?.profile?.ho_ten || violator?.email || 'Nhân sự',
+          severity: fd.get('severity'),
+          content: fd.get('content'),
+          dateVN: formatISOToVNDate(violationDate),
+          recorderUid: currentUser.uid,
+        });
+
         showToast('Đã ghi nhận lỗi vi phạm.', 'warning');
         await reloadApp();
       } catch (err) {

@@ -5,6 +5,7 @@
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
 import { eventService } from '../services/event.service.js';
+import { notificationService } from '../services/notification.service.js';
 import { mountUserPicker } from '../components/userPicker.component.js';
 import { openModal } from '../components/modal.component.js';
 import { escapeHtml, formatDateTime } from '../utils/format.util.js';
@@ -364,6 +365,20 @@ export function renderEventsPage(container, state, reloadApp) {
           'id'
         );
 
+        // Báo cho người tham gia vừa được thêm mới khi chỉnh sửa
+        const addedUids = participantUids.filter((uid) => !initialUids.includes(uid));
+        if (addedUids.length > 0) {
+          await notificationService.notifyEventCreated({
+            users: [],
+            participantUids: addedUids,
+            eventTitle: title,
+            eventType: String(fd.get('type') || 'Nhiệm vụ'),
+            startTime,
+            location: String(fd.get('location') || '').trim(),
+            creatorUid: currentUser.uid,
+          });
+        }
+
         showToast('Đã lưu thay đổi nhiệm vụ / sự kiện!', 'success');
         modal.close();
         await reloadApp();
@@ -406,6 +421,17 @@ export function renderEventsPage(container, state, reloadApp) {
           'id'
         );
       }
+
+      // Gửi thông báo đẩy OneSignal cho User tham gia và Admin
+      await notificationService.notifyEventCreated({
+        users,
+        participantUids,
+        eventTitle: fd.get('title'),
+        eventType: fd.get('type'),
+        startTime,
+        location: fd.get('location'),
+        creatorUid: currentUser.uid,
+      });
 
       showToast('Đã tạo nhiệm vụ / sự kiện thành công!', 'success');
       await reloadApp();

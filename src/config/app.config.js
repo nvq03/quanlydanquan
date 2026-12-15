@@ -10,4 +10,6 @@ export const APP_CONFIG = {
   USE_FIREBASE: true,            // Đổi thành true sau khi điền thông tin trong firebase.config.js
   STORAGE_PREFIX: 'qldq_v1_',
   SESSION_TTL_MS: 30 * 24 * 60 * 60 * 1000,
+  ONESIGNAL_APP_ID: 'd25815cf-2430-4f3b-9b91-22bb41c37536',
+  PUSH_API_URL: '/api/send-push'
 };

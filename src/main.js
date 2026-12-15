@@ -8,9 +8,10 @@ import { taskService } from './services/task.service.js';
 import { eventService } from './services/event.service.js';
 import { leaveService } from './services/leave.service.js';
 import { violationService } from './services/violation.service.js';
+import { notificationService } from './services/notification.service.js';
 
 import { renderSidebar } from './components/sidebar.component.js';
-import { renderHeader } from './components/header.component.js';
+import { renderHeader, renderPushToggleButtonHtml } from './components/header.component.js';
 
 import { renderAuthPage } from './pages/auth.page.js';
 import { renderDashboardPage } from './pages/dashboard.page.js';
@@ -33,6 +34,15 @@ const state = {
   leaves: [],
   violations: [],
 };
+
+function refreshPushButton(isOn) {
+  const slot = document.getElementById('push-toggle-slot');
+  if (slot) {
+    slot.innerHTML = renderPushToggleButtonHtml(isOn);
+  }
+}
+
+notificationService.onSubscriptionChange(refreshPushButton);
 
 async function loadAllData(uid) {
   const [currentUser, users, tasks, events, leaves, violations] = await Promise.all([
@@ -124,8 +134,27 @@ function bindShellEvents() {
   document.getElementById('close-sidebar-btn')?.addEventListener('click', closeSidebar);
   overlay?.addEventListener('click', closeSidebar);
 
+  // Bật / tắt thông báo đẩy OneSignal
+  document.getElementById('push-toggle-slot')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('#push-toggle-btn');
+    if (!btn || !state.currentUser) return;
+    try {
+      const nextState = await notificationService.toggleSubscription(state.currentUser.uid);
+      refreshPushButton(nextState);
+      showToast(
+        nextState
+          ? 'Đã bật nhận thông báo trên thiết bị này!'
+          : 'Đã tắt thông báo trên thiết bị này.',
+        nextState ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
   // Logout
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    notificationService.logout();
     await authService.logout();
     state.currentUser = null;
     state.activePage = 'dashboard';
@@ -174,6 +203,7 @@ async function bootstrap() {
       return;
     }
 
+    notificationService.init(uid);
     renderShell();
   } catch (err) {
     console.error(err);

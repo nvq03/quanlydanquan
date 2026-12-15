@@ -6,6 +6,7 @@
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
 import { taskService } from '../services/task.service.js';
+import { notificationService } from '../services/notification.service.js';
 import { mountUserPicker } from '../components/userPicker.component.js';
 import { openModal } from '../components/modal.component.js';
 import { escapeHtml, formatDateTime, renderWorkStatusBadge } from '../utils/format.util.js';
@@ -35,9 +36,6 @@ function formatAssignedDisplay(rawVal) {
   return formatISOToVNDate(str);
 }
 
-/**
- * Lấy danh sách UID nhân sự nhận của 1 công việc (tương thích cả dữ liệu cũ 1 uid và mới nhiều uids)
- */
 function getTaskAssigneeUids(task) {
   if (Array.isArray(task?.uids) && task.uids.length > 0) {
     return [...new Set(task.uids.filter(Boolean))];
@@ -330,7 +328,6 @@ export function renderTasksPage(container, state, reloadApp) {
       const descVal = String(fd.get('description') || '').trim();
 
       try {
-        // Tạo 1 công việc duy nhất chứa toàn bộ danh sách nhân sự được chọn
         const created = await taskService.createTask({
           uid: selectedUids[0],
           uids: selectedUids,
@@ -364,6 +361,14 @@ export function renderTasksPage(container, state, reloadApp) {
         }
 
         await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
+
+        // Gửi thông báo đẩy OneSignal cho các nhân sự được giao việc
+        await notificationService.notifyJobAssigned({
+          recipientUids: selectedUids,
+          taskTitle: titleVal,
+          deadline: deadlineVal,
+          assignerName: currentUser.profile?.ho_ten || currentUser.email,
+        });
 
         showToast('Đã giao công việc thành công!', 'success');
         await reloadApp();
@@ -514,7 +519,6 @@ export function renderTasksPage(container, state, reloadApp) {
       }
 
       try {
-        // Chỉ cập nhật duy nhất bản ghi đang sửa, không tạo thêm bản sao
         await dbAdapter.updateById(
           COLLECTIONS.TASKS,
           task.id,
@@ -533,6 +537,17 @@ export function renderTasksPage(container, state, reloadApp) {
 
         const allAffectedUids = new Set([...initialUids, ...selectedUids]);
         await Promise.all([...allAffectedUids].map((uid) => syncUserWorkStatusByUid(uid)));
+
+        // Gửi thông báo đẩy nếu có nhân sự mới được thêm vào công việc
+        const addedUids = selectedUids.filter((uid) => !initialUids.includes(uid));
+        if (addedUids.length > 0) {
+          await notificationService.notifyJobAssigned({
+            recipientUids: addedUids,
+            taskTitle: title,
+            deadline: deadlineVal,
+            assignerName: currentUser.profile?.ho_ten || currentUser.email,
+          });
+        }
 
         showToast('Đã lưu thay đổi công việc!', 'success');
         modal.close();

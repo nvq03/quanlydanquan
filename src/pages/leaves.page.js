@@ -8,6 +8,7 @@ import {
   parseVNDateToISO,
 } from '../services/leave.service.js';
 import { userService } from '../services/user.service.js';
+import { notificationService } from '../services/notification.service.js';
 import { escapeHtml, renderLeaveFlagBadge, renderLeaveRequestBadge } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
 
@@ -28,9 +29,6 @@ function buildNumberOptions(max, defaultVal) {
   }).join('');
 }
 
-/**
-- Tự động thêm dấu '/' khi gõ dd/mm/yyyy và đồng bộ với nút chọn lịch
- */
 function bindVNDateInput(textInput, nativePickerInput, onChangeCallback) {
   if (!textInput) return;
 
@@ -351,7 +349,6 @@ export function renderLeavesPage(container, state, reloadApp) {
     </div>
   `;
 
-  // Mở popup lịch khi bấm icon lịch
   container.querySelectorAll('[data-open-picker]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const picker = document.getElementById(btn.dataset.openPicker);
@@ -394,7 +391,6 @@ export function renderLeavesPage(container, state, reloadApp) {
         if (isoDateFilter) {
           if (item.from_date !== isoDateFilter) return false;
         } else {
-          // Hỗ trợ lọc theo một phần chuỗi dd/mm/yyyy khi đang gõ dở
           if (!formatISOToVNDate(item.from_date).includes(rawDateFilter)) return false;
         }
       }
@@ -508,6 +504,14 @@ export function renderLeavesPage(container, state, reloadApp) {
           'approved',
           currentUser.uid
         );
+
+        // Gửi thông báo đẩy OneSignal cho User khi đơn nghỉ phép được duyệt
+        await notificationService.notifyLeaveReviewedToUser({
+          recipientUid: approveBtn.dataset.uid,
+          approved: true,
+          reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+        });
+
         showToast('Đã duyệt nghỉ phép (nghi_phep = 1).', 'success');
         await reloadApp();
       } catch (err) {
@@ -525,6 +529,14 @@ export function renderLeavesPage(container, state, reloadApp) {
           'rejected',
           currentUser.uid
         );
+
+        // Gửi thông báo đẩy OneSignal cho User khi đơn nghỉ phép bị từ chối
+        await notificationService.notifyLeaveReviewedToUser({
+          recipientUid: rejectBtn.dataset.uid,
+          approved: false,
+          reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+        });
+
         showToast('Đã từ chối đơn nghỉ phép (nghi_phep = 0).', 'info');
         await reloadApp();
       } catch (err) {
@@ -562,6 +574,18 @@ export function renderLeavesPage(container, state, reloadApp) {
         to_time: toTime,
         reason: fd.get('reason'),
       });
+
+      // Gửi thông báo đẩy OneSignal cho Admin khi có đơn nghỉ phép mới cần duyệt
+      await notificationService.notifyLeaveSubmittedToAdmins({
+        users,
+        senderUser: currentUser,
+        fromDateVN: formatISOToVNDate(fromDateISO),
+        fromTime,
+        toDateVN: formatISOToVNDate(toDateISO),
+        toTime,
+        reason: fd.get('reason'),
+      });
+
       showToast('Đã gửi đơn xin nghỉ phép!', 'success');
       await reloadApp();
     } catch (err) {
