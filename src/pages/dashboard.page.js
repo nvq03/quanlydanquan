@@ -1,11 +1,12 @@
 /**
 - Trang Tổng quan đơn vị (Dashboard)
 - - Hiển thị số liệu quân số, công việc, đơn nghỉ phép, lỗi vi phạm, lịch sắp tới & công việc trong ngày.
-- - Hỗ trợ nhấn trực tiếp vào từng công việc trong mục "Công việc hôm nay" để xem chi tiết nội dung, hình ảnh đính kèm & cập nhật hoàn thành.
+- - Hỗ trợ nhấn trực tiếp vào từng công việc trong mục "Công việc hôm nay" để xem chi tiết nội dung, hình ảnh đính kèm & cập nhật trạng thái.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
 import { taskService } from '../services/task.service.js';
+import { notificationService } from '../services/notification.service.js';
 import { openModal } from '../components/modal.component.js';
 import {
   escapeHtml,
@@ -104,9 +105,6 @@ async function syncUserWorkStatusByUid(uid, state) {
   }
 }
 
-/**
- * Xem phóng to hình ảnh toàn màn hình (Lightbox)
- */
 function openImageLightbox(images, startIndex = 0) {
   if (!Array.isArray(images) || images.length === 0) return;
   let currentIndex = Math.max(0, Math.min(startIndex, images.length - 1));
@@ -372,7 +370,7 @@ export function renderDashboardPage(container, state, navigate) {
     }
         </div>
 
-        <!-- Cột phải: Công việc hôm nay (nhấn vào từng công việc để xem chi tiết + hình ảnh) -->
+        <!-- Cột phải: Công việc hôm nay -->
         <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 flex flex-col">
           <div class="flex items-center justify-between gap-2 mb-4">
             <div class="flex items-center gap-2">
@@ -417,9 +415,6 @@ export function renderDashboardPage(container, state, navigate) {
 
   mountVNDateTimeControls(container);
 
-  /**
-   * Modal Xem chi tiết công việc (hiển thị mô tả, người nhận, thời gian, hình ảnh phóng to & nút cập nhật trạng thái)
-   */
   function openTaskDetailModal(task) {
     const assigneeUids = getTaskAssigneeUids(task);
     const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
@@ -539,7 +534,7 @@ export function renderDashboardPage(container, state, navigate) {
                   id="dash-detail-reopen-btn"
                   class="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
                 >
-                  <i class="fa-solid fa-rotate-left mr-1"></i>Mở lại
+                  <i class="fa-solid fa-rotate-left mr-1"></i>Làm lại
                 </button>
               `
         }
@@ -590,7 +585,14 @@ export function renderDashboardPage(container, state, navigate) {
         await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.IN_PROGRESS);
         task.status = WORK_STATUS.IN_PROGRESS;
         await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid, state)));
-        showToast('Đã chuyển công việc về trạng thái Đang xử lý.', 'info');
+        if (isAdmin) {
+          await notificationService.notifyTaskRedo({
+            recipientUids: assigneeUids,
+            taskTitle: task.title || '',
+            reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+          });
+        }
+        showToast('Đã yêu cầu làm lại công việc!', 'info');
         modal.close();
         renderDashboardPage(container, state, navigate);
       } catch (err) {

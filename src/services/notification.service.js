@@ -5,6 +5,7 @@ import { APP_CONFIG } from '../config/app.config.js';
 
 let initialized = false;
 let currentOptedIn = false;
+let initErrorMessage = '';
 const listeners = new Set();
 
 function notifyListeners() {
@@ -60,6 +61,7 @@ export const notificationService = {
 
   init(uid) {
     if (!APP_CONFIG.ONESIGNAL_APP_ID || APP_CONFIG.ONESIGNAL_APP_ID.includes('DÁN_')) {
+      initErrorMessage = 'Chưa cấu hình ONESIGNAL_APP_ID trong src/config/app.config.js.';
       return;
     }
 
@@ -72,6 +74,7 @@ export const notificationService = {
             allowLocalhostAsSecureOrigin: true,
           });
           initialized = true;
+          initErrorMessage = '';
 
           OneSignal.User.PushSubscription.addEventListener('change', (event) => {
             currentOptedIn = Boolean(event?.current?.optedIn);
@@ -87,11 +90,22 @@ export const notificationService = {
         notifyListeners();
       } catch (err) {
         console.warn('Lỗi khởi tạo OneSignal:', err);
+        const msg = String(err?.message || err || '');
+        if (msg.includes('Can only be used on:')) {
+          const allowedUrl = msg.split('Can only be used on:')[1]?.trim() || '';
+          initErrorMessage = `OneSignal chỉ hoạt động trên tên miền ${allowedUrl}. Hiện tại bạn đang mở ${window.location.origin}.`;
+        } else {
+          initErrorMessage = `Không thể khởi tạo OneSignal: ${msg}`;
+        }
       }
     });
   },
 
   async toggleSubscription(uid) {
+    if (initErrorMessage) {
+      throw new Error(initErrorMessage);
+    }
+
     if (!APP_CONFIG.ONESIGNAL_APP_ID || APP_CONFIG.ONESIGNAL_APP_ID.includes('DÁN_')) {
       throw new Error('Chưa cấu hình ONESIGNAL_APP_ID trong app.config.js.');
     }
@@ -116,6 +130,14 @@ export const notificationService = {
       window.OneSignalDeferred = window.OneSignalDeferred || [];
       window.OneSignalDeferred.push(async function (OneSignal) {
         try {
+          if (!initialized) {
+            await OneSignal.init({
+              appId: APP_CONFIG.ONESIGNAL_APP_ID,
+              allowLocalhostAsSecureOrigin: true,
+            });
+            initialized = true;
+          }
+
           if (currentOptedIn) {
             await OneSignal.User.PushSubscription.optOut();
             currentOptedIn = false;
@@ -130,13 +152,14 @@ export const notificationService = {
           notifyListeners();
           resolve(currentOptedIn);
         } catch (err) {
-          reject(err);
+          reject(new Error(err?.message || 'Không thể bật thông báo trên thiết bị này.'));
         }
       });
     });
   },
 
   logout() {
+    if (!initialized) return;
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     window.OneSignalDeferred.push(async function (OneSignal) {
       try {
@@ -155,7 +178,16 @@ export const notificationService = {
     });
   },
 
-  // 2. Thông báo cho Admin khi có đơn xin nghỉ phép mới cần duyệt
+  // 2. Thông báo cho User khi Admin nhấn "Làm lại" công việc
+  async notifyTaskRedo({ recipientUids, taskTitle, reviewerName }) {
+    await sendPush({
+      recipientUids,
+      title: 'Yêu cầu làm lại công việc',
+      message: `${reviewerName || 'Chỉ huy'} thông báo công việc "${taskTitle}" chưa hoàn thành và cần làm lại.`,
+    });
+  },
+
+  // 3. Thông báo cho Admin khi có đơn xin nghỉ phép mới cần duyệt
   async notifyLeaveSubmittedToAdmins({ users, senderUser, fromDateVN, fromTime, toDateVN, toTime, reason }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== senderUser.uid);
     const senderName = senderUser.profile?.ho_ten || senderUser.email;
@@ -166,7 +198,7 @@ export const notificationService = {
     });
   },
 
-  // 3. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
+  // 4. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
   async notifyLeaveReviewedToUser({ recipientUid, approved, reviewerName }) {
     await sendPush({
       recipientUids: [recipientUid],
@@ -177,7 +209,7 @@ export const notificationService = {
     });
   },
 
-  // 4. Thông báo cho User (tham gia) và Admin khi có Nhiệm vụ / Sự kiện mới
+  // 5. Thông báo cho User (tham gia) và Admin khi có Nhiệm vụ / Sự kiện mới
   async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location, creatorUid }) {
     const adminUids = getAdminUids(users);
     const targetUsers =
@@ -197,7 +229,7 @@ export const notificationService = {
     });
   },
 
-  // 5. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
+  // 6. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
   async notifyViolationToAdmins({ users, violatorName, severity, content, dateVN, recorderUid }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== recorderUid);
     await sendPush({

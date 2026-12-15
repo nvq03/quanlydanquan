@@ -1,7 +1,7 @@
 /**
 - Trang Quản lý Công việc (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
 - - Tối ưu dung lượng Firebase Spark: Nén ảnh 800px (JPEG 0.6) + công cụ dọn ảnh công việc đã hoàn thành.
-- - Admin: Tạo công việc (kèm 0/1/nhiều ảnh), chỉnh sửa công việc (thêm/bớt nhân sự & thêm/bớt/xóa ảnh), dọn ảnh cũ, lọc & xóa công việc.
+- - Admin: Tạo công việc (kèm 0/1/nhiều ảnh), chỉnh sửa công việc, yêu cầu "Làm lại" (gửi thông báo đẩy cho User), lọc & xóa công việc.
 - - User & Admin: Nhấn vào công việc để xem chi tiết đầy đủ kèm hình ảnh phóng to; cập nhật trạng thái hoàn thành.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
@@ -23,7 +23,7 @@ import {
 const TASK_IMAGE_MAX_DIM = 800;
 const TASK_IMAGE_QUALITY = 0.6;
 const MAX_IMAGES_PER_TASK = 6;
-const MAX_IMAGES_PAYLOAD_CHARS = 650000; // ~650KB an toàn tuyệt đối dưới giới hạn 1MiB của Firestore
+const MAX_IMAGES_PAYLOAD_CHARS = 650000;
 const OLD_COMPLETED_DAYS = 30;
 
 function normalizeSearchText(str) {
@@ -125,9 +125,6 @@ function formatAssigneesSummary(assigneeUids, users) {
   return names.join(', ');
 }
 
-/**
- * Nén ảnh về tối đa 800px, JPEG 0.6 (~70-110KB/ảnh Base64) để tiết kiệm dung lượng gói Firebase Spark
- */
 function compressTaskImage(file, maxDimension = TASK_IMAGE_MAX_DIM, quality = TASK_IMAGE_QUALITY) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
@@ -159,13 +156,11 @@ function compressTaskImage(file, maxDimension = TASK_IMAGE_MAX_DIM, quality = TA
         canvas.height = height;
         const ctx = canvas.getContext('2d');
 
-        // Nền trắng tránh bị nền đen khi chuyển ảnh PNG trong suốt sang JPEG
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
         let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        // Nếu ảnh quá chi tiết khiến chuỗi Base64 vẫn lớn hơn 140KB, giảm thêm 1 nấc chất lượng
         if (dataUrl.length > 140000) {
           dataUrl = canvas.toDataURL('image/jpeg', 0.48);
         }
@@ -221,9 +216,6 @@ async function processSelectedImageFiles(fileList, existingImages = []) {
   return nextImages;
 }
 
-/**
- * Xem phóng to ảnh toàn màn hình (Lightbox)
- */
 function openImageLightbox(images, startIndex = 0) {
   if (!Array.isArray(images) || images.length === 0) return;
   let currentIndex = Math.max(0, Math.min(startIndex, images.length - 1));
@@ -469,7 +461,7 @@ export function renderTasksPage(container, state, reloadApp) {
               ></textarea>
             </div>
 
-            <!-- Upload hình ảnh minh họa (tự động nén 800px JPEG 0.6 tiết kiệm dung lượng) -->
+            <!-- Upload hình ảnh minh họa -->
             <div>
               <div class="flex items-center justify-between gap-2 mb-1.5">
                 <label class="block text-xs font-semibold text-slate-600">
@@ -636,9 +628,6 @@ export function renderTasksPage(container, state, reloadApp) {
 
   mountVNDateTimeControls(container);
 
-  /**
-   * Modal Dọn dẹp hình ảnh công việc đã hoàn thành (giữ nguyên toàn bộ thông tin chữ)
-   */
   function openCleanupImagesModal() {
     const stats = estimateTasksImageStats(tasks);
     const oldBytes = stats.oldCompletedTasksWithImages.reduce(
@@ -959,9 +948,6 @@ export function renderTasksPage(container, state, reloadApp) {
     });
   }
 
-  /**
-   * Modal Xem chi tiết công việc (bao gồm toàn bộ mô tả & hình ảnh đính kèm)
-   */
   function openTaskDetailModal(task) {
     const assigneeUids = getTaskAssigneeUids(task);
     const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
@@ -1090,7 +1076,7 @@ export function renderTasksPage(container, state, reloadApp) {
                   id="detail-reopen-task-btn"
                   class="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
                 >
-                  <i class="fa-solid fa-rotate-left mr-1"></i>Mở lại
+                  <i class="fa-solid fa-rotate-left mr-1"></i>Làm lại
                 </button>
               `
         }
@@ -1139,7 +1125,14 @@ export function renderTasksPage(container, state, reloadApp) {
       try {
         await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.IN_PROGRESS);
         await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid)));
-        showToast('Đã chuyển công việc về trạng thái Đang xử lý.', 'info');
+        if (isAdmin) {
+          await notificationService.notifyTaskRedo({
+            recipientUids: assigneeUids,
+            taskTitle: task.title || '',
+            reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+          });
+        }
+        showToast('Đã yêu cầu làm lại công việc!', 'info');
         modal.close();
         await reloadApp();
       } catch (err) {
@@ -1217,7 +1210,7 @@ export function renderTasksPage(container, state, reloadApp) {
             >${escapeHtml(task.description || '')}</textarea>
           </div>
 
-          <!-- Quản lý hình ảnh trong mục chỉnh sửa (thêm / bớt / xóa ảnh) -->
+          <!-- Quản lý hình ảnh trong mục chỉnh sửa -->
           <div>
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label class="block text-xs font-semibold text-slate-600">
@@ -1575,7 +1568,7 @@ export function renderTasksPage(container, state, reloadApp) {
                 `
               : `
                   <button type="button" data-reopen="${t.id}" data-uid="${t.uid}" class="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition whitespace-nowrap">
-                    <i class="fa-solid fa-rotate-left mr-1"></i>Mở lại
+                    <i class="fa-solid fa-rotate-left mr-1"></i>Làm lại
                   </button>
                 `
             }
@@ -1666,7 +1659,14 @@ export function renderTasksPage(container, state, reloadApp) {
           WORK_STATUS.IN_PROGRESS
         );
         await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
-        showToast('Đã chuyển công việc về trạng thái Đang xử lý.', 'info');
+        if (isAdmin) {
+          await notificationService.notifyTaskRedo({
+            recipientUids: affectedUids,
+            taskTitle: targetTask?.title || '',
+            reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+          });
+        }
+        showToast('Đã yêu cầu làm lại công việc!', 'info');
         await reloadApp();
       } catch (err) {
         showToast(err.message, 'error');
