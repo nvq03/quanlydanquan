@@ -1,6 +1,7 @@
 /**
 - Entry Point của ứng dụng - Điều phối trạng thái, xác thực và chuyển trang (SPA Router).
  */
+import { APP_CONFIG } from './config/app.config.js';
 import { ensureDemoSeedData } from './utils/seed.util.js';
 import { authService } from './services/auth.service.js';
 import { userService } from './services/user.service.js';
@@ -59,15 +60,18 @@ async function loadAllData(uid) {
     return false;
   }
 
-  // Tự động chuyển nghi_phep về 0 (Đang công tác) nếu các đơn nghỉ đã quá ngày kết thúc
-  await leaveService.syncExpiredLeaves(users, leaves, currentUser);
-
   state.currentUser = currentUser;
   state.users = users;
   state.tasks = tasks;
   state.events = events;
   state.leaves = leaves;
   state.violations = violations;
+
+  // Chạy đồng bộ đơn nghỉ phép hết hạn ở chế độ nền, không chặn hiển thị trang Tổng quan
+  leaveService.syncExpiredLeaves(users, leaves, currentUser).catch((err) => {
+    console.warn('Đồng bộ nghỉ phép nền:', err);
+  });
+
   return true;
 }
 
@@ -111,14 +115,12 @@ function renderActivePage() {
 }
 
 function bindShellEvents() {
-  // Navigation
   document.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
       navigate(btn.getAttribute('data-nav'));
     });
   });
 
-  // Mobile Drawer
   const sidebar = document.getElementById('app-sidebar');
   const overlay = document.getElementById('sidebar-overlay');
   const openSidebar = () => {
@@ -134,7 +136,6 @@ function bindShellEvents() {
   document.getElementById('close-sidebar-btn')?.addEventListener('click', closeSidebar);
   overlay?.addEventListener('click', closeSidebar);
 
-  // Bật / tắt thông báo đẩy OneSignal
   document.getElementById('push-toggle-slot')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('#push-toggle-btn');
     if (!btn || !state.currentUser) return;
@@ -152,7 +153,6 @@ function bindShellEvents() {
     }
   });
 
-  // Logout
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
     notificationService.logout();
     await authService.logout();
@@ -179,13 +179,15 @@ function renderShell() {
 }
 
 async function bootstrap() {
-  ensureDemoSeedData();
+  if (!APP_CONFIG.USE_FIREBASE) {
+    ensureDemoSeedData();
+  }
 
   appRoot.innerHTML = `
     <div class="min-h-screen flex items-center justify-center bg-slate-50">
       <div class="text-center space-y-2">
         <i class="fa-solid fa-circle-notch fa-spin text-3xl text-emerald-600"></i>
-        <p class="text-xs font-medium text-slate-500">Đang tải dữ liệu...</p>
+        <p class="text-xs font-medium text-slate-500">Đang kết nối dữ liệu đơn vị...</p>
       </div>
     </div>
   `;
