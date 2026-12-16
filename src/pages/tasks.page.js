@@ -2,7 +2,7 @@
 - Trang Quản lý Công việc (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
 - - Tối ưu dung lượng Firebase Spark: Nén ảnh 800px (JPEG 0.6) + công cụ dọn ảnh công việc đã hoàn thành.
 - - Admin: Tạo công việc (kèm 0/1/nhiều ảnh), chỉnh sửa công việc, yêu cầu "Làm lại" (gửi thông báo đẩy cho User), lọc & xóa công việc.
-- - User & Admin: Nhấn vào công việc để xem chi tiết đầy đủ kèm hình ảnh phóng to; cập nhật trạng thái hoàn thành.
+- - User & Admin: Nhấn vào công việc để xem chi tiết đầy đủ kèm hình ảnh phóng to; nhấn "Hoàn thành" công việc.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -36,7 +36,7 @@ function normalizeSearchText(str) {
     .trim();
 }
 
-function formatAssignedDisplay(rawVal) {
+function formatStartDateTimeDisplay(rawVal) {
   const str = String(rawVal || '').trim();
   if (!str) return '';
   if (str.includes('T')) return formatDateTime(str);
@@ -67,7 +67,7 @@ function getTaskImagesBytes(task) {
 }
 
 function getTaskReferenceTimestamp(task) {
-  const candidates = [task?.updated_at, task?.deadline, task?.assigned_date, task?.created_at];
+  const candidates = [task?.updated_at, task?.assigned_date, task?.created_at];
   for (const raw of candidates) {
     if (!raw) continue;
     const parsed = Date.parse(String(raw));
@@ -398,9 +398,73 @@ async function syncUserWorkStatusByUid(uid) {
   await dbAdapter.updateById(COLLECTIONS.USERS, uid, { cong_viec: nextWorkStatus }, 'uid');
 }
 
+/**
+ * Xác nhận hoàn thành công việc (dùng được cho cả User được giao việc và Admin)
+ */
+async function markTaskCompleted(task, currentUser) {
+  const assigneeUids = getTaskAssigneeUids(task);
+  const docId = task._docId || task.id;
+
+  await dbAdapter.updateById(
+    COLLECTIONS.TASKS,
+    docId,
+    {
+      status: WORK_STATUS.DONE,
+      completed_by: currentUser.uid,
+      completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    'id'
+  );
+
+  const isAdmin = Number(currentUser?.admin) === 1;
+  const uidsToSync = isAdmin
+    ? assigneeUids
+    : assigneeUids.filter((uid) => uid === currentUser.uid);
+
+  await Promise.all(
+    uidsToSync.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { }))
+  );
+}
+
+/**
+ * Chuyển công việc về Đang xử lý (Làm lại)
+ */
+async function reopenTaskForRedo(task, currentUser) {
+  const assigneeUids = getTaskAssigneeUids(task);
+  const docId = task._docId || task.id;
+
+  await dbAdapter.updateById(
+    COLLECTIONS.TASKS,
+    docId,
+    {
+      status: WORK_STATUS.IN_PROGRESS,
+      updated_at: new Date().toISOString(),
+    },
+    'id'
+  );
+
+  const isAdmin = Number(currentUser?.admin) === 1;
+  const uidsToSync = isAdmin
+    ? assigneeUids
+    : assigneeUids.filter((uid) => uid === currentUser.uid);
+
+  await Promise.all(
+    uidsToSync.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { }))
+  );
+
+  if (isAdmin) {
+    await notificationService.notifyTaskRedo({
+      recipientUids: assigneeUids,
+      taskTitle: task.title || '',
+      reviewerName: currentUser.profile?.ho_ten || currentUser.email,
+    });
+  }
+}
+
 export function renderTasksPage(container, state, reloadApp) {
   const { currentUser, users, tasks } = state;
-  const isAdmin = currentUser.admin === 1;
+  const isAdmin = Number(currentUser.admin) === 1;
   const baseList = isAdmin
     ? tasks
     : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
@@ -432,7 +496,7 @@ export function renderTasksPage(container, state, reloadApp) {
 
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Thời gian giao việc (Giờ Việt Nam) *</label>
+                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Thời gian bắt đầu công việc (Giờ Việt Nam) *</label>
                 ${renderVNDateTimeField({
         id: 'task-assigned-datetime',
         defaultToToday: true,
@@ -440,25 +504,14 @@ export function renderTasksPage(container, state, reloadApp) {
               </div>
 
               <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Hạn hoàn thành (Giờ Việt Nam)</label>
-                ${renderVNDateTimeField({
-        id: 'task-deadline',
-        defaultToToday: false,
-        defaultHour: '17',
-        defaultMinute: '00',
-        allowEmpty: true,
-      })}
+                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Mô tả chi tiết</label>
+                <textarea
+                  name="description"
+                  rows="2"
+                  placeholder="Ghi chú yêu cầu cụ thể..."
+                  class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none resize-y"
+                ></textarea>
               </div>
-            </div>
-
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1.5">Mô tả chi tiết</label>
-              <textarea
-                name="description"
-                rows="2"
-                placeholder="Ghi chú yêu cầu cụ thể..."
-                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none resize-y"
-              ></textarea>
             </div>
 
             <!-- Upload hình ảnh minh họa -->
@@ -564,7 +617,7 @@ export function renderTasksPage(container, state, reloadApp) {
           </div>
         </div>
 
-        <!-- Thanh tìm kiếm theo tên, ngày tháng năm và nội dung công việc -->
+        <!-- Thanh tìm kiếm theo tên, ngày bắt đầu và nội dung công việc -->
         <div class="grid grid-cols-1 ${isAdmin ? 'md:grid-cols-12' : 'md:grid-cols-9'} gap-2.5 mb-5 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80">
           ${isAdmin
       ? `
@@ -596,8 +649,8 @@ export function renderTasksPage(container, state, reloadApp) {
                 type="text"
                 inputmode="numeric"
                 maxlength="10"
-                placeholder="Ngày: dd/mm/yyyy"
-                title="Lọc theo ngày giao hoặc hạn hoàn thành (dd/mm/yyyy)"
+                placeholder="Bắt đầu: dd/mm/yyyy"
+                title="Lọc theo ngày bắt đầu công việc (dd/mm/yyyy)"
                 class="w-full pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
               />
               <input id="task-filter-date-picker" type="date" tabindex="-1" class="sr-only" />
@@ -875,20 +928,9 @@ export function renderTasksPage(container, state, reloadApp) {
         return;
       }
 
-      const assignedDateTime = getVNDateTimeValue('task-assigned-datetime');
-      if (!assignedDateTime) {
-        showToast('Thời gian giao việc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
-        return;
-      }
-
-      const deadlineVal = getVNDateTimeValue('task-deadline');
-      if (deadlineVal === null) {
-        showToast('Hạn hoàn thành không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
-        return;
-      }
-
-      if (deadlineVal && assignedDateTime >= deadlineVal) {
-        showToast('Thời gian giao việc phải nhỏ hơn hạn hoàn thành.', 'error');
+      const startDateTime = getVNDateTimeValue('task-assigned-datetime');
+      if (!startDateTime) {
+        showToast('Thời gian bắt đầu công việc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
         return;
       }
 
@@ -903,8 +945,8 @@ export function renderTasksPage(container, state, reloadApp) {
           title: titleVal,
           description: descVal,
           images: imagesPayload,
-          assigned_date: assignedDateTime,
-          deadline: deadlineVal,
+          assigned_date: startDateTime,
+          deadline: '',
           assigned_by: currentUser.uid,
         });
 
@@ -925,18 +967,19 @@ export function renderTasksPage(container, state, reloadApp) {
               uid: selectedUids[0],
               uids: selectedUids,
               images: imagesPayload,
-              assigned_date: assignedDateTime,
+              assigned_date: startDateTime,
+              deadline: '',
             },
             'id'
           );
         }
 
-        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
+        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
 
         await notificationService.notifyJobAssigned({
           recipientUids: selectedUids,
           taskTitle: titleVal,
-          deadline: deadlineVal,
+          deadline: '',
           assignerName: currentUser.profile?.ho_ten || currentUser.email,
         });
 
@@ -953,8 +996,9 @@ export function renderTasksPage(container, state, reloadApp) {
     const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
     const taskImages = getTaskImages(task);
     const isDone = task.status === WORK_STATUS.DONE;
-    const assignedDateLabel = task.assigned_date
-      ? formatAssignedDisplay(task.assigned_date)
+    const canAction = isAdmin || assigneeUids.includes(currentUser.uid);
+    const startDateLabel = task.assigned_date
+      ? formatStartDateTimeDisplay(task.assigned_date)
       : task.created_at
         ? formatISOToVNDate(task.created_at)
         : '—';
@@ -971,22 +1015,16 @@ export function renderTasksPage(container, state, reloadApp) {
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
-            <div class="sm:col-span-2">
+            <div>
               <span class="text-slate-400 block mb-0.5">Nhân sự thực hiện</span>
               <span class="font-semibold text-slate-800">
                 <i class="fa-solid ${assigneeUids.length > 1 ? 'fa-users' : 'fa-user'} mr-1.5 text-emerald-600"></i>${escapeHtml(assigneesLabel)}
               </span>
             </div>
             <div>
-              <span class="text-slate-400 block mb-0.5">Thời gian giao việc</span>
+              <span class="text-slate-400 block mb-0.5">Thời gian bắt đầu công việc</span>
               <span class="font-semibold text-slate-800">
-                <i class="fa-regular fa-calendar-check mr-1.5 text-sky-600"></i>${escapeHtml(assignedDateLabel)}
-              </span>
-            </div>
-            <div>
-              <span class="text-slate-400 block mb-0.5">Hạn hoàn thành</span>
-              <span class="font-semibold text-slate-800">
-                <i class="fa-regular fa-clock mr-1.5 text-amber-600"></i>${formatDateTime(task.deadline)}
+                <i class="fa-regular fa-calendar-check mr-1.5 text-sky-600"></i>${escapeHtml(startDateLabel)}
               </span>
             </div>
           </div>
@@ -1060,7 +1098,7 @@ export function renderTasksPage(container, state, reloadApp) {
             </div>
 
             <div class="flex items-center gap-2">
-              ${!isDone
+              ${canAction && !isDone
           ? `
                 <button
                   type="button"
@@ -1070,7 +1108,10 @@ export function renderTasksPage(container, state, reloadApp) {
                   <i class="fa-solid fa-check mr-1"></i>Hoàn thành
                 </button>
               `
-          : `
+          : ''
+        }
+              ${canAction && isDone
+          ? `
                 <button
                   type="button"
                   id="detail-reopen-task-btn"
@@ -1079,6 +1120,7 @@ export function renderTasksPage(container, state, reloadApp) {
                   <i class="fa-solid fa-rotate-left mr-1"></i>Làm lại
                 </button>
               `
+          : ''
         }
               <button
                 type="button"
@@ -1111,32 +1153,26 @@ export function renderTasksPage(container, state, reloadApp) {
 
     document.getElementById('detail-complete-task-btn')?.addEventListener('click', async () => {
       try {
-        await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.DONE);
-        await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid)));
+        await markTaskCompleted(task, currentUser);
         showToast('Đã xác nhận hoàn thành công việc!', 'success');
         modal.close();
         await reloadApp();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Không thể cập nhật trạng thái công việc.', 'error');
       }
     });
 
     document.getElementById('detail-reopen-task-btn')?.addEventListener('click', async () => {
       try {
-        await taskService.updateTaskStatus(task.id, task.uid, WORK_STATUS.IN_PROGRESS);
-        await Promise.all(assigneeUids.map((uid) => syncUserWorkStatusByUid(uid)));
-        if (isAdmin) {
-          await notificationService.notifyTaskRedo({
-            recipientUids: assigneeUids,
-            taskTitle: task.title || '',
-            reviewerName: currentUser.profile?.ho_ten || currentUser.email,
-          });
-        }
-        showToast('Đã yêu cầu làm lại công việc!', 'info');
+        await reopenTaskForRedo(task, currentUser);
+        showToast(
+          isAdmin ? 'Đã yêu cầu làm lại công việc!' : 'Đã chuyển công việc về trạng thái Đang xử lý.',
+          'info'
+        );
         modal.close();
         await reloadApp();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Không thể cập nhật trạng thái công việc.', 'error');
       }
     });
   }
@@ -1182,21 +1218,10 @@ export function renderTasksPage(container, state, reloadApp) {
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Thời gian giao việc (Giờ Việt Nam) *</label>
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Thời gian bắt đầu công việc (Giờ Việt Nam) *</label>
             ${renderVNDateTimeField({
         id: 'edit-task-assigned',
         defaultToToday: false,
-      })}
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Hạn hoàn thành (Giờ Việt Nam)</label>
-            ${renderVNDateTimeField({
-        id: 'edit-task-deadline',
-        defaultToToday: false,
-        defaultHour: '17',
-        defaultMinute: '00',
-        allowEmpty: true,
       })}
           </div>
 
@@ -1265,9 +1290,6 @@ export function renderTasksPage(container, state, reloadApp) {
 
     mountVNDateTimeControls(document);
     fillVNDateTimeField('edit-task-assigned', task.assigned_date || task.created_at);
-    if (task.deadline) {
-      fillVNDateTimeField('edit-task-deadline', task.deadline);
-    }
 
     const editPreviewEl = document.getElementById('edit-task-images-preview');
     const editCountEl = document.getElementById('edit-task-images-count');
@@ -1378,20 +1400,9 @@ export function renderTasksPage(container, state, reloadApp) {
         return;
       }
 
-      const assignedDateTime = getVNDateTimeValue('edit-task-assigned');
-      if (!assignedDateTime) {
-        showToast('Thời gian giao việc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
-        return;
-      }
-
-      const deadlineVal = getVNDateTimeValue('edit-task-deadline');
-      if (deadlineVal === null) {
-        showToast('Hạn hoàn thành không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
-        return;
-      }
-
-      if (deadlineVal && assignedDateTime >= deadlineVal) {
-        showToast('Thời gian giao việc phải nhỏ hơn hạn hoàn thành.', 'error');
+      const startDateTime = getVNDateTimeValue('edit-task-assigned');
+      if (!startDateTime) {
+        showToast('Thời gian bắt đầu công việc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
         return;
       }
 
@@ -1404,8 +1415,8 @@ export function renderTasksPage(container, state, reloadApp) {
             uid: selectedUids[0],
             uids: selectedUids,
             status: nextStatus,
-            assigned_date: assignedDateTime,
-            deadline: deadlineVal,
+            assigned_date: startDateTime,
+            deadline: '',
             description,
             images: [...editImages],
             updated_at: new Date().toISOString(),
@@ -1414,14 +1425,14 @@ export function renderTasksPage(container, state, reloadApp) {
         );
 
         const allAffectedUids = new Set([...initialUids, ...selectedUids]);
-        await Promise.all([...allAffectedUids].map((uid) => syncUserWorkStatusByUid(uid)));
+        await Promise.all([...allAffectedUids].map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
 
         const addedUids = selectedUids.filter((uid) => !initialUids.includes(uid));
         if (addedUids.length > 0) {
           await notificationService.notifyJobAssigned({
             recipientUids: addedUids,
             taskTitle: title,
-            deadline: deadlineVal,
+            deadline: '',
             assignerName: currentUser.profile?.ho_ten || currentUser.email,
           });
         }
@@ -1475,21 +1486,15 @@ export function renderTasksPage(container, state, reloadApp) {
       }
 
       if (rawDateFilter) {
-        const assignedStr = String(t.assigned_date || '');
-        const assignedVN = formatISOToVNDate(assignedStr);
-        const deadlineStr = String(t.deadline || '');
-        const deadlineVN = formatISOToVNDate(deadlineStr);
+        const startStr = String(t.assigned_date || t.created_at || '');
+        const startVN = formatISOToVNDate(startStr);
 
         if (isoDateFilter) {
-          const matchAssigned =
-            assignedStr.startsWith(isoDateFilter) || assignedVN.includes(rawDateFilter);
-          const matchDeadline =
-            deadlineStr.startsWith(isoDateFilter) || deadlineVN.includes(rawDateFilter);
-          if (!matchAssigned && !matchDeadline) return false;
-        } else {
-          if (!assignedVN.includes(rawDateFilter) && !deadlineVN.includes(rawDateFilter)) {
+          if (!startStr.startsWith(isoDateFilter) && !startVN.includes(rawDateFilter)) {
             return false;
           }
+        } else if (!startVN.includes(rawDateFilter)) {
+          return false;
         }
       }
 
@@ -1518,8 +1523,9 @@ export function renderTasksPage(container, state, reloadApp) {
           const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
           const taskImages = getTaskImages(t);
           const isDone = t.status === WORK_STATUS.DONE;
-          const assignedDateLabel = t.assigned_date
-            ? formatAssignedDisplay(t.assigned_date)
+          const canAction = isAdmin || assigneeUids.includes(currentUser.uid);
+          const startDateLabel = t.assigned_date
+            ? formatStartDateTimeDisplay(t.assigned_date)
             : t.created_at
               ? formatISOToVNDate(t.created_at)
               : '';
@@ -1543,15 +1549,14 @@ export function renderTasksPage(container, state, reloadApp) {
                 ${t.description ? `<p class="text-xs text-slate-600 line-clamp-2">${escapeHtml(t.description)}</p>` : ''}
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-1">
                   <span><i class="fa-solid ${assigneeUids.length > 1 ? 'fa-users' : 'fa-user'} mr-1 text-emerald-600"></i>${escapeHtml(assigneesLabel)}</span>
-                  ${assignedDateLabel
-              ? `<span><i class="fa-regular fa-calendar-check mr-1 text-sky-600"></i>Ngày giao: ${escapeHtml(assignedDateLabel)}</span>`
+                  ${startDateLabel
+              ? `<span><i class="fa-regular fa-calendar-check mr-1 text-sky-600"></i>Bắt đầu: ${escapeHtml(startDateLabel)}</span>`
               : ''
             }
-                  <span><i class="fa-regular fa-clock mr-1 text-amber-600"></i>Hạn: ${formatDateTime(t.deadline)}</span>
                 </div>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   data-view-btn="${t.id}"
@@ -1560,17 +1565,21 @@ export function renderTasksPage(container, state, reloadApp) {
                 >
                   <i class="fa-regular fa-eye mr-1"></i>Chi tiết
                 </button>
-                ${!isDone
+                ${canAction && !isDone
               ? `
-                  <button type="button" data-complete="${t.id}" data-uid="${t.uid}" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
+                  <button type="button" data-complete="${t.id}" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
                     <i class="fa-solid fa-check mr-1"></i>Hoàn thành
                   </button>
                 `
-              : `
-                  <button type="button" data-reopen="${t.id}" data-uid="${t.uid}" class="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition whitespace-nowrap">
+              : ''
+            }
+                ${canAction && isDone
+              ? `
+                  <button type="button" data-reopen="${t.id}" class="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition whitespace-nowrap">
                     <i class="fa-solid fa-rotate-left mr-1"></i>Làm lại
                   </button>
                 `
+              : ''
             }
                 ${isAdmin
               ? `
@@ -1622,7 +1631,7 @@ export function renderTasksPage(container, state, reloadApp) {
   listContainer?.addEventListener('click', async (e) => {
     const editBtn = e.target.closest('[data-edit]');
     if (editBtn) {
-      const targetTask = tasks.find((t) => t.id === editBtn.dataset.edit);
+      const targetTask = tasks.find((t) => String(t.id) === String(editBtn.dataset.edit));
       if (targetTask) {
         openEditTaskModal(targetTask);
       }
@@ -1631,45 +1640,31 @@ export function renderTasksPage(container, state, reloadApp) {
 
     const completeBtn = e.target.closest('[data-complete]');
     if (completeBtn) {
-      const targetTask = tasks.find((t) => t.id === completeBtn.dataset.complete);
-      const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [completeBtn.dataset.uid];
+      const targetTask = tasks.find((t) => String(t.id) === String(completeBtn.dataset.complete));
+      if (!targetTask) return;
       try {
-        await taskService.updateTaskStatus(
-          completeBtn.dataset.complete,
-          completeBtn.dataset.uid,
-          WORK_STATUS.DONE
-        );
-        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
+        await markTaskCompleted(targetTask, currentUser);
         showToast('Đã xác nhận hoàn thành công việc!', 'success');
         await reloadApp();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Không thể cập nhật trạng thái công việc.', 'error');
       }
       return;
     }
 
     const reopenBtn = e.target.closest('[data-reopen]');
     if (reopenBtn) {
-      const targetTask = tasks.find((t) => t.id === reopenBtn.dataset.reopen);
-      const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [reopenBtn.dataset.uid];
+      const targetTask = tasks.find((t) => String(t.id) === String(reopenBtn.dataset.reopen));
+      if (!targetTask) return;
       try {
-        await taskService.updateTaskStatus(
-          reopenBtn.dataset.reopen,
-          reopenBtn.dataset.uid,
-          WORK_STATUS.IN_PROGRESS
+        await reopenTaskForRedo(targetTask, currentUser);
+        showToast(
+          isAdmin ? 'Đã yêu cầu làm lại công việc!' : 'Đã chuyển công việc về trạng thái Đang xử lý.',
+          'info'
         );
-        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
-        if (isAdmin) {
-          await notificationService.notifyTaskRedo({
-            recipientUids: affectedUids,
-            taskTitle: targetTask?.title || '',
-            reviewerName: currentUser.profile?.ho_ten || currentUser.email,
-          });
-        }
-        showToast('Đã yêu cầu làm lại công việc!', 'info');
         await reloadApp();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Không thể cập nhật trạng thái công việc.', 'error');
       }
       return;
     }
@@ -1677,11 +1672,11 @@ export function renderTasksPage(container, state, reloadApp) {
     const deleteBtn = e.target.closest('[data-delete]');
     if (deleteBtn) {
       if (!confirm('Bạn có chắc muốn xóa công việc này?')) return;
-      const targetTask = tasks.find((t) => t.id === deleteBtn.dataset.delete);
+      const targetTask = tasks.find((t) => String(t.id) === String(deleteBtn.dataset.delete));
       const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [deleteBtn.dataset.uid];
       try {
         await taskService.deleteTask(deleteBtn.dataset.delete, deleteBtn.dataset.uid);
-        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid)));
+        await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
         showToast('Đã xóa công việc.', 'info');
         await reloadApp();
       } catch (err) {
@@ -1692,7 +1687,7 @@ export function renderTasksPage(container, state, reloadApp) {
 
     const viewCard = e.target.closest('[data-view-task]');
     if (viewCard) {
-      const targetTask = tasks.find((t) => t.id === viewCard.dataset.viewTask);
+      const targetTask = tasks.find((t) => String(t.id) === String(viewCard.dataset.viewTask));
       if (targetTask) {
         openTaskDetailModal(targetTask);
       }

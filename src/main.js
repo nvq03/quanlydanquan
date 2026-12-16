@@ -1,7 +1,9 @@
 /**
-- Entry Point của ứng dụng - Điều phối trạng thái, xác thực và chuyển trang (SPA Router).
+- Entry Point của ứng dụng - Điều phối trạng thái, xác thực, chuyển trang & đồng bộ dữ liệu thời gian thực.
  */
 import { APP_CONFIG } from './config/app.config.js';
+import { COLLECTIONS } from './models/schema.js';
+import { dbAdapter } from './services/storage.adapter.js';
 import { ensureDemoSeedData } from './utils/seed.util.js';
 import { authService } from './services/auth.service.js';
 import { userService } from './services/user.service.js';
@@ -37,6 +39,11 @@ const state = {
   violations: [],
 };
 
+let realtimeUnsubs = [];
+let realtimeSyncTimer = null;
+let isSyncingRealtime = false;
+let pendingRenderAfterEdit = false;
+
 function readCachedState(uid) {
   if (!uid) return null;
   try {
@@ -55,7 +62,6 @@ function writeCachedState(uid, payload) {
   try {
     localStorage.setItem(`${CACHE_PREFIX}${uid}`, JSON.stringify(payload));
   } catch (_) {
-    // Nếu dung lượng ảnh đại diện Base64 vượt giới hạn localStorage, lưu bản rút gọn để vẫn mở nhanh
     try {
       const compactUsers = (payload.users || []).map((u) => ({
         ...u,
@@ -90,6 +96,131 @@ function refreshPushButton(isOn) {
 
 notificationService.onSubscriptionChange(refreshPushButton);
 
+/**
+ * Kiểm tra xem người dùng có đang nhập liệu hoặc đang mở hộp thoại chi tiết hay không
+ * để tránh làm mất chữ đang gõ khi dữ liệu nền tự cập nhật.
+ */
+function isUserBusyEditing() {
+  const modalRoot = document.getElementById('modal-root');
+  if (modalRoot && modalRoot.innerHTML.trim() !== '') {
+    return true;
+  }
+  const active = document.activeElement;
+  const pageContainer = document.getElementById('page-content');
+  if (
+    active &&
+    pageContainer &&
+    pageContainer.contains(active) &&
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function applyRealtimeUpdateSafely() {
+  if (!state.currentUser) return;
+  if (isUserBusyEditing()) {
+    pendingRenderAfterEdit = true;
+    return;
+  }
+  pendingRenderAfterEdit = false;
+  renderShell();
+}
+
+// Khi người dùng gõ xong khỏi ô nhập liệu hoặc đóng hộp thoại, tự vẽ lại giao diện mới nhất
+document.addEventListener('focusout', () => {
+  if (!pendingRenderAfterEdit) return;
+  setTimeout(() => {
+    if (pendingRenderAfterEdit && !isUserBusyEditing() && state.currentUser) {
+      pendingRenderAfterEdit = false;
+      renderShell();
+    }
+  }, 150);
+});
+
+const modalRootEl = document.getElementById('modal-root');
+if (modalRootEl) {
+  const modalObserver = new MutationObserver(() => {
+    if (pendingRenderAfterEdit && !isUserBusyEditing() && state.currentUser) {
+      pendingRenderAfterEdit = false;
+      renderShell();
+    }
+  });
+  modalObserver.observe(modalRootEl, { childList: true });
+}
+
+function stopRealtimeSync() {
+  clearTimeout(realtimeSyncTimer);
+  realtimeSyncTimer = null;
+  realtimeUnsubs.forEach((unsub) => {
+    try {
+      unsub();
+    } catch (_) { }
+  });
+  realtimeUnsubs = [];
+}
+
+async function syncRealtimeNow(uid) {
+  if (!uid || !state.currentUser || isSyncingRealtime) return;
+  isSyncingRealtime = true;
+  try {
+    const ok = await loadAllData(uid, { fallbackUser: state.currentUser });
+    if (!ok) {
+      stopRealtimeSync();
+      renderAuthPage(appRoot, bootstrap);
+      return;
+    }
+    applyRealtimeUpdateSafely();
+  } catch (err) {
+    console.warn('Lỗi làm mới dữ liệu thời gian thực:', err);
+  } finally {
+    isSyncingRealtime = false;
+  }
+}
+
+function scheduleRealtimeSync(uid) {
+  clearTimeout(realtimeSyncTimer);
+  realtimeSyncTimer = setTimeout(() => {
+    syncRealtimeNow(uid);
+  }, 300);
+}
+
+function startRealtimeSync(uid) {
+  stopRealtimeSync();
+  if (!uid) return;
+
+  const watchedCollections = [
+    COLLECTIONS.USERS || 'users',
+    COLLECTIONS.PROFILES || 'profiles',
+    COLLECTIONS.TASKS || 'tasks',
+    COLLECTIONS.EVENTS || 'events',
+    COLLECTIONS.LEAVES || 'leaves',
+    COLLECTIONS.VIOLATIONS || 'violations',
+  ];
+
+  realtimeUnsubs = watchedCollections.map((colName) =>
+    dbAdapter.subscribeAll(colName, (_docs, meta) => {
+      // Bỏ qua lần phát đầu tiên (đã tải ở bootstrap) và thay đổi cục bộ chưa ghi xong
+      if (meta?.isInitial || meta?.hasPendingWrites) return;
+      scheduleRealtimeSync(uid);
+    })
+  );
+}
+
+// Khi mở khóa điện thoại hoặc quay lại tab trình duyệt, tự động đồng bộ ngay dữ liệu mới nhất
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.currentUser?.uid) {
+    scheduleRealtimeSync(state.currentUser.uid);
+  }
+});
+
+window.addEventListener('online', () => {
+  if (state.currentUser?.uid) {
+    scheduleRealtimeSync(state.currentUser.uid);
+  }
+});
+
 async function loadAllData(uid, { fallbackUser = null } = {}) {
   const [users, tasks, events, leaves, violations] = await Promise.all([
     userService.getAllUsersWithProfiles(),
@@ -121,7 +252,6 @@ async function loadAllData(uid, { fallbackUser = null } = {}) {
   hydrateState(nextData);
   writeCachedState(uid, nextData);
 
-  // Chạy đồng bộ đơn nghỉ phép hết hạn ở chế độ nền, không chặn hiển thị trang Tổng quan
   leaveService.syncExpiredLeaves(users, leaves, currentUser).catch((err) => {
     console.warn('Đồng bộ nghỉ phép nền:', err);
   });
@@ -131,6 +261,7 @@ async function loadAllData(uid, { fallbackUser = null } = {}) {
 
 function navigate(pageId) {
   state.activePage = pageId;
+  pendingRenderAfterEdit = false;
   renderShell();
 }
 
@@ -228,6 +359,7 @@ function bindShellEvents() {
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    stopRealtimeSync();
     notificationService.logout();
     await authService.logout();
     state.currentUser = null;
@@ -257,6 +389,8 @@ function renderShell({ skipPageContent = false } = {}) {
 }
 
 async function bootstrap() {
+  stopRealtimeSync();
+
   if (!APP_CONFIG.USE_FIREBASE) {
     ensureDemoSeedData();
   }
@@ -279,27 +413,24 @@ async function bootstrap() {
 
     const cached = readCachedState(uid);
     if (cached) {
-      // Hiển thị tức thì từ bộ nhớ đệm trên điện thoại (< 0.1s), đồng bộ dữ liệu mới ngầm phía sau
       hydrateState(cached);
       notificationService.init(uid);
       renderShell();
+      startRealtimeSync(uid);
 
       loadAllData(uid, { fallbackUser: cached.currentUser })
         .then((ok) => {
           if (!ok) {
+            stopRealtimeSync();
             renderAuthPage(appRoot, bootstrap);
             return;
           }
-          const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
-          if (!hasOpenModal && state.activePage === 'dashboard') {
-            renderShell();
-          }
+          applyRealtimeUpdateSafely();
         })
         .catch((err) => console.warn('Làm mới dữ liệu nền:', err));
       return;
     }
 
-    // Lần đăng nhập đầu tiên chưa có cache: tải trước thông tin cá nhân để mở khung giao diện ngay
     const firstUser = await userService.getFullUser(uid);
     if (!firstUser) {
       await authService.logout();
@@ -317,10 +448,8 @@ async function bootstrap() {
       return;
     }
 
-    const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
-    if (!hasOpenModal) {
-      renderShell();
-    }
+    startRealtimeSync(uid);
+    applyRealtimeUpdateSafely();
   } catch (err) {
     console.error(err);
     showToast('Lỗi khởi động ứng dụng: ' + err.message, 'error');

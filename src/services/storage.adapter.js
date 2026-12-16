@@ -1,8 +1,6 @@
 /**
 - Lớp trừu tượng lưu trữ dữ liệu (Storage Adapter).
-- Tự động chuyển đổi giữa:
-- 1) LocalStorage (khi USE_FIREBASE = false) - giúp test ngay trong VS Code.
-- 2) Firebase Firestore + Auth (khi USE_FIREBASE = true) - dùng cho môi trường chạy thật.
+- Hỗ trợ cả truy vấn một lần và lắng nghe thay đổi thời gian thực (Real-time onSnapshot) từ Firebase Firestore.
  */
 import { APP_CONFIG } from '../config/app.config.js';
 import { FIREBASE_CONFIG } from '../config/firebase.config.js';
@@ -76,7 +74,7 @@ function writeLocalCollection(collectionName, list) {
 
 export const dbAdapter = {
   /**
-- Lấy toàn bộ bản ghi trong 1 bảng (collection).
+   * Lấy toàn bộ bản ghi trong 1 bảng (collection).
    */
   async getAll(collectionName) {
     if (!APP_CONFIG.USE_FIREBASE) {
@@ -88,7 +86,7 @@ export const dbAdapter = {
   },
 
   /**
-- Lấy 1 bản ghi theo khóa chính (id hoặc uid).
+   * Lấy 1 bản ghi theo khóa chính (id hoặc uid).
    */
   async getById(collectionName, docId, keyField = 'id') {
     if (!APP_CONFIG.USE_FIREBASE) {
@@ -101,7 +99,7 @@ export const dbAdapter = {
   },
 
   /**
-- Tạo mới hoặc ghi đè 1 bản ghi theo khóa chính.
+   * Tạo mới hoặc ghi đè 1 bản ghi theo khóa chính.
    */
   async setById(collectionName, docId, data, keyField = 'id') {
     if (!APP_CONFIG.USE_FIREBASE) {
@@ -121,7 +119,7 @@ export const dbAdapter = {
   },
 
   /**
-- Cập nhật một phần trường của bản ghi.
+   * Cập nhật một phần trường của bản ghi.
    */
   async updateById(collectionName, docId, partialData, keyField = 'id') {
     if (!APP_CONFIG.USE_FIREBASE) {
@@ -138,7 +136,7 @@ export const dbAdapter = {
   },
 
   /**
-- Xóa bản ghi theo khóa chính.
+   * Xóa bản ghi theo khóa chính.
    */
   async deleteById(collectionName, docId, keyField = 'id') {
     if (!APP_CONFIG.USE_FIREBASE) {
@@ -150,5 +148,59 @@ export const dbAdapter = {
     const { db, fsMod } = await getFirebaseClients();
     await fsMod.deleteDoc(fsMod.doc(db, collectionName, docId));
     return true;
+  },
+
+  /**
+   * Lắng nghe thay đổi thời gian thực của cả bảng (collection).
+   * Trả về hàm hủy đăng ký (unsubscribe).
+   */
+  subscribeAll(collectionName, onUpdate) {
+    if (!APP_CONFIG.USE_FIREBASE) {
+      const targetKey = localKey(collectionName);
+      const handleStorage = (e) => {
+        if (e.key === targetKey) {
+          onUpdate(readLocalCollection(collectionName), {
+            isInitial: false,
+            hasPendingWrites: false,
+          });
+        }
+      };
+      window.addEventListener('storage', handleStorage);
+      return () => window.removeEventListener('storage', handleStorage);
+    }
+
+    let unsub = null;
+    let cancelled = false;
+    let isFirstSnapshot = true;
+
+    getFirebaseClients()
+      .then(({ db, fsMod }) => {
+        if (cancelled) return;
+        unsub = fsMod.onSnapshot(
+          fsMod.collection(db, collectionName),
+          (snap) => {
+            const docs = snap.docs.map((d) => ({ ...d.data(), _docId: d.id }));
+            const wasInitial = isFirstSnapshot;
+            isFirstSnapshot = false;
+            onUpdate(docs, {
+              isInitial: wasInitial,
+              hasPendingWrites: snap.metadata.hasPendingWrites,
+            });
+          },
+          (err) => {
+            console.warn(`Lỗi đồng bộ thời gian thực bảng ${collectionName}:`, err);
+          }
+        );
+      })
+      .catch((err) => {
+        console.warn(`Không thể kết nối luồng thời gian thực cho ${collectionName}:`, err);
+      });
+
+    return () => {
+      cancelled = true;
+      if (typeof unsub === 'function') {
+        unsub();
+      }
+    };
   },
 };
