@@ -424,7 +424,7 @@ export function renderDashboardPage(container, state, navigate) {
                 title="Nhấn để xem danh sách nhân sự đang chờ giao nhiệm vụ"
                 class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition cursor-pointer whitespace-nowrap"
               >
-                <span>Chờ giao nhiệm vụ: ${waitingCount}</span>
+                <span>Đang chờ làm: ${waitingCount}</span>
                 <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
               </button>
               <button

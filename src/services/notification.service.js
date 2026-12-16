@@ -25,8 +25,23 @@ function isIOSBrowserNotStandalone() {
   return isIOS && !isStandalone;
 }
 
+function extractUserUid(user) {
+  return String(user?.uid || user?.id || user?._docId || '').trim();
+}
+
+function getAllUnitUids(users = []) {
+  return [...new Set((users || []).map(extractUserUid).filter(Boolean))];
+}
+
 function getAdminUids(users = []) {
-  return users.filter((u) => Number(u.admin) === 1).map((u) => u.uid);
+  return [
+    ...new Set(
+      (users || [])
+        .filter((u) => Number(u.admin) === 1)
+        .map(extractUserUid)
+        .filter(Boolean)
+    ),
+  ];
 }
 
 function formatEventTimeVN(rawTime) {
@@ -41,10 +56,15 @@ function formatEventTimeVN(rawTime) {
 
 async function sendPush({ recipientUids, title, message }) {
   const uniqueUids = [...new Set((recipientUids || []).map(String).filter(Boolean))];
-  if (uniqueUids.length === 0 || !APP_CONFIG.PUSH_API_URL) return;
+  if (uniqueUids.length === 0) {
+    return { ok: false, error: 'Không có người nhận thông báo hợp lệ.' };
+  }
+  if (!APP_CONFIG.PUSH_API_URL) {
+    return { ok: false, error: 'Chưa cấu hình PUSH_API_URL trong app.config.js.' };
+  }
 
   try {
-    await fetch(APP_CONFIG.PUSH_API_URL, {
+    const res = await fetch(APP_CONFIG.PUSH_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -54,8 +74,22 @@ async function sendPush({ recipientUids, title, message }) {
         url: window.location.origin,
       }),
     });
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) { }
+
+    if (!res.ok) {
+      const errMsg = data?.error || data?.errors?.[0] || `HTTP ${res.status}`;
+      console.warn('Lỗi phản hồi từ API gửi thông báo:', errMsg, data);
+      return { ok: false, error: String(errMsg) };
+    }
+
+    return { ok: true, data };
   } catch (err) {
     console.warn('Không thể gửi thông báo đẩy:', err);
+    return { ok: false, error: err?.message || 'Lỗi kết nối máy chủ thông báo.' };
   }
 }
 
@@ -178,10 +212,10 @@ export const notificationService = {
     });
   },
 
-  // 1. Thông báo cho User khi được giao công việc (Job) mới
+  // 1. Thông báo cho User khi được giao công việc mới
   async notifyJobAssigned({ recipientUids, taskTitle, deadline, assignerName }) {
     const deadlineText = deadline ? ` • Hạn: ${deadline.replace('T', ' ')}` : '';
-    await sendPush({
+    return sendPush({
       recipientUids,
       title: 'Công việc mới được giao',
       message: `${assignerName || 'Chỉ huy'} giao việc: "${taskTitle}"${deadlineText}`,
@@ -190,7 +224,7 @@ export const notificationService = {
 
   // 2. Thông báo cho User khi Admin nhấn "Làm lại" công việc
   async notifyTaskRedo({ recipientUids, taskTitle, reviewerName }) {
-    await sendPush({
+    return sendPush({
       recipientUids,
       title: 'Yêu cầu làm lại công việc',
       message: `${reviewerName || 'Chỉ huy'} thông báo công việc "${taskTitle}" chưa hoàn thành và cần làm lại.`,
@@ -201,7 +235,7 @@ export const notificationService = {
   async notifyLeaveSubmittedToAdmins({ users, senderUser, fromDateVN, fromTime, toDateVN, toTime, reason }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== senderUser.uid);
     const senderName = senderUser.profile?.ho_ten || senderUser.email;
-    await sendPush({
+    return sendPush({
       recipientUids: adminUids,
       title: 'Đơn xin nghỉ phép mới cần duyệt',
       message: `${senderName} xin nghỉ từ ${fromTime} ${fromDateVN} đến ${toTime} ${toDateVN}. Lý do: ${reason}`,
@@ -210,8 +244,7 @@ export const notificationService = {
 
   // 4. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
   async notifyLeaveReviewedToUser({ recipientUid, approved, reviewerName }) {
-    await sendPush({
-      recipientUid,
+    return sendPush({
       recipientUids: [recipientUid],
       title: approved ? 'Đơn nghỉ phép đã được duyệt' : 'Đơn nghỉ phép không được duyệt',
       message: approved
@@ -221,27 +254,43 @@ export const notificationService = {
   },
 
   // 5. Thông báo đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
-  async notifyEventCreated({ users, eventTitle, eventType, startTime, location, creatorUid }) {
-    const allUserUids = (users || []).map((u) => u.uid).filter(Boolean);
-    const recipients = [...new Set(allUserUids)].filter(
-      (uid) => uid !== creatorUid
-    );
+  async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location }) {
+    const unitUids = getAllUnitUids(users);
+    const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
+    const recipients = [...new Set([...unitUids, ...extraUids])];
 
     const formattedTime = formatEventTimeVN(startTime);
     const timeText = formattedTime ? ` (${formattedTime})` : '';
     const locText = location ? ` • Địa điểm: ${location}` : '';
 
-    await sendPush({
+    return sendPush({
       recipientUids: recipients,
       title: `${eventType || 'Nhiệm vụ / Sự kiện'} mới`,
       message: `${eventTitle}${timeText}${locText}`,
     });
   },
 
-  // 6. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
+  // 6. Thông báo đến TẤT CẢ người dùng khi chỉnh sửa Nhiệm vụ / Sự kiện
+  async notifyEventUpdated({ users, participantUids, eventTitle, eventType, startTime, location }) {
+    const unitUids = getAllUnitUids(users);
+    const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
+    const recipients = [...new Set([...unitUids, ...extraUids])];
+
+    const formattedTime = formatEventTimeVN(startTime);
+    const timeText = formattedTime ? ` (${formattedTime})` : '';
+    const locText = location ? ` • Địa điểm: ${location}` : '';
+
+    return sendPush({
+      recipientUids: recipients,
+      title: `Cập nhật ${eventType || 'Nhiệm vụ / Sự kiện'}`,
+      message: `${eventTitle}${timeText}${locText}`,
+    });
+  },
+
+  // 7. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
   async notifyViolationToAdmins({ users, violatorName, severity, content, dateVN, recorderUid }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== recorderUid);
-    await sendPush({
+    return sendPush({
       recipientUids: adminUids,
       title: `Ghi nhận lỗi vi phạm (${severity})`,
       message: `${violatorName} (${dateVN}): ${content}`,

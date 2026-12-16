@@ -1,6 +1,6 @@
 /**
 - Trang Nhiệm vụ & Sự kiện (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
-- Admin tạo & chỉnh sửa lịch nhiệm vụ/sự kiện kèm lực lượng tham gia (tùy chọn); toàn bộ nhân sự cùng theo dõi.
+- Admin tạo & chỉnh sửa lịch nhiệm vụ/sự kiện kèm lực lượng tham gia (tùy chọn); toàn bộ nhân sự cùng theo dõi & nhận thông báo.
  */
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -114,7 +114,7 @@ function fillVNDateTimeField(id, rawVal) {
 
 export function renderEventsPage(container, state, reloadApp) {
   const { currentUser, users = [], events = [] } = state;
-  const isAdmin = currentUser.admin === 1;
+  const isAdmin = Number(currentUser.admin) === 1;
 
   container.innerHTML = `
     <div class="space-y-6 animate-fade-in">
@@ -335,6 +335,10 @@ export function renderEventsPage(container, state, reloadApp) {
       const fd = new FormData(e.target);
 
       const title = String(fd.get('title') || '').trim();
+      const type = String(fd.get('type') || 'Nhiệm vụ').trim();
+      const location = String(fd.get('location') || '').trim();
+      const description = String(fd.get('description') || '').trim();
+
       if (!title) {
         showToast('Vui lòng nhập tiêu đề nhiệm vụ / sự kiện.', 'error');
         return;
@@ -354,32 +358,32 @@ export function renderEventsPage(container, state, reloadApp) {
           ev.id,
           {
             title,
-            type: String(fd.get('type') || 'Nhiệm vụ'),
+            type,
             start_time: startTime,
             end_time: '',
             participants: participantUids,
-            location: String(fd.get('location') || '').trim(),
-            description: String(fd.get('description') || '').trim(),
+            location,
+            description,
             updated_at: new Date().toISOString(),
           },
           'id'
         );
 
-        // Báo cho người tham gia vừa được thêm mới khi chỉnh sửa
-        const addedUids = participantUids.filter((uid) => !initialUids.includes(uid));
-        if (addedUids.length > 0) {
-          await notificationService.notifyEventCreated({
-            users: [],
-            participantUids: addedUids,
-            eventTitle: title,
-            eventType: String(fd.get('type') || 'Nhiệm vụ'),
-            startTime,
-            location: String(fd.get('location') || '').trim(),
-            creatorUid: currentUser.uid,
-          });
+        const pushResult = await notificationService.notifyEventUpdated({
+          users,
+          participantUids,
+          eventTitle: title,
+          eventType: type,
+          startTime,
+          location,
+        });
+
+        if (pushResult && pushResult.ok === false) {
+          showToast(`Đã lưu thay đổi nhưng gửi thông báo lỗi: ${pushResult.error}`, 'error');
+        } else {
+          showToast('Đã lưu thay đổi và thông báo đến tất cả mọi người!', 'success');
         }
 
-        showToast('Đã lưu thay đổi nhiệm vụ / sự kiện!', 'success');
         modal.close();
         await reloadApp();
       } catch (err) {
@@ -392,6 +396,16 @@ export function renderEventsPage(container, state, reloadApp) {
     e.preventDefault();
     const fd = new FormData(e.target);
 
+    const title = String(fd.get('title') || '').trim();
+    const type = String(fd.get('type') || 'Nhiệm vụ').trim();
+    const location = String(fd.get('location') || '').trim();
+    const description = String(fd.get('description') || '').trim();
+
+    if (!title) {
+      showToast('Vui lòng nhập tiêu đề nhiệm vụ / sự kiện.', 'error');
+      return;
+    }
+
     const startTime = getVNDateTimeValue('event-start');
     if (!startTime) {
       showToast('Thời gian bắt đầu không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
@@ -402,13 +416,13 @@ export function renderEventsPage(container, state, reloadApp) {
 
     try {
       const created = await eventService.createEvent({
-        title: fd.get('title'),
-        type: fd.get('type'),
+        title,
+        type,
         start_time: startTime,
         end_time: '',
         participants: participantUids,
-        location: fd.get('location'),
-        description: fd.get('description'),
+        location,
+        description,
         created_by: currentUser.uid,
       });
 
@@ -422,18 +436,21 @@ export function renderEventsPage(container, state, reloadApp) {
         );
       }
 
-      // Gửi thông báo đẩy OneSignal cho User tham gia và Admin
-      await notificationService.notifyEventCreated({
+      const pushResult = await notificationService.notifyEventCreated({
         users,
         participantUids,
-        eventTitle: fd.get('title'),
-        eventType: fd.get('type'),
+        eventTitle: title,
+        eventType: type,
         startTime,
-        location: fd.get('location'),
-        creatorUid: currentUser.uid,
+        location,
       });
 
-      showToast('Đã tạo nhiệm vụ / sự kiện thành công!', 'success');
+      if (pushResult && pushResult.ok === false) {
+        showToast(`Đã tạo lịch nhưng gửi thông báo lỗi: ${pushResult.error}`, 'error');
+      } else {
+        showToast('Đã tạo nhiệm vụ / sự kiện và gửi thông báo đến tất cả mọi người!', 'success');
+      }
+
       await reloadApp();
     } catch (err) {
       showToast(err.message, 'error');
