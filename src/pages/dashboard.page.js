@@ -1,6 +1,6 @@
 /**
 - Trang Tổng quan đơn vị (Dashboard)
-- - Hiển thị số liệu quân số (Tổng quân số, Đang làm, Chờ giao nhiệm vụ, Nghỉ phép) kèm danh sách chi tiết từng người khi nhấn vào.
+- - Hiển thị số liệu quân số (Tổng quân số tính cả đơn vị; Đang làm và Chờ giao nhiệm vụ chỉ tính chức vụ "Chiến sĩ dân quân" và "Tiểu đội trưởng") kèm danh sách chi tiết từng người khi nhấn vào.
 - - Hỗ trợ cả User và Admin nhấn "Hoàn thành" trực tiếp tại mục "Công việc hôm nay" hoặc mở xem chi tiết hình ảnh.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
@@ -21,6 +21,23 @@ import {
   parseVNDateToISO,
   renderVNDateField,
 } from '../utils/vn-datetime.util.js';
+
+const ASSIGNABLE_ROLES = new Set([
+  'chiến sĩ dân quân',
+  'tiểu đội trưởng',
+]);
+
+function normalizeRoleText(str) {
+  return String(str || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isAssignableRole(user) {
+  const rawRole = user?.profile?.chuc_vu || user?.chuc_vu || '';
+  return ASSIGNABLE_ROLES.has(normalizeRoleText(rawRole));
+}
 
 function getTodayVNInfo() {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -303,12 +320,13 @@ export function renderDashboardPage(container, state, navigate) {
     ? tasks
     : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
 
-  // Phân loại quân số theo trạng thái công việc thực tế
+  // Tổng quân số tính tất cả thành viên; chỉ chức vụ "Chiến sĩ dân quân" và "Tiểu đội trưởng" mới tính vào Đang làm & Chờ giao nhiệm vụ
+  const assignableUsers = users.filter((u) => isAssignableRole(u));
   const workingTasksByUid = new Map();
   tasks.forEach((t) => {
     if (t.status === WORK_STATUS.IN_PROGRESS) {
       getTaskAssigneeUids(t).forEach((uid) => {
-        if (users.some((u) => u.uid === uid)) {
+        if (assignableUsers.some((u) => u.uid === uid)) {
           if (!workingTasksByUid.has(uid)) {
             workingTasksByUid.set(uid, []);
           }
@@ -318,9 +336,9 @@ export function renderDashboardPage(container, state, navigate) {
     }
   });
 
-  const workingUsers = users.filter((u) => workingTasksByUid.has(u.uid));
+  const workingUsers = assignableUsers.filter((u) => workingTasksByUid.has(u.uid));
   const onLeaveUsers = users.filter((u) => Number(u.nghi_phep) === 1);
-  const waitingUsers = users.filter(
+  const waitingUsers = assignableUsers.filter(
     (u) => Number(u.nghi_phep) !== 1 && !workingTasksByUid.has(u.uid)
   );
 
@@ -642,10 +660,10 @@ export function renderDashboardPage(container, state, navigate) {
       if (!bodyEl) return;
 
       let targetList = workingUsers;
-      let emptyText = 'Hiện không có nhân sự nào đang thực hiện công việc.';
+      let emptyText = 'Hiện không có chiến sĩ dân quân hay tiểu đội trưởng nào đang thực hiện công việc.';
       if (activeTab === 'waiting') {
         targetList = waitingUsers;
-        emptyText = 'Tất cả nhân sự đang công tác đều đã được giao nhiệm vụ.';
+        emptyText = 'Tất cả chiến sĩ dân quân và tiểu đội trưởng đang công tác đều đã được giao nhiệm vụ.';
       } else if (activeTab === 'leave') {
         targetList = onLeaveUsers;
         emptyText = 'Hiện không có nhân sự nào đang nghỉ phép.';

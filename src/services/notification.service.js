@@ -29,6 +29,16 @@ function getAdminUids(users = []) {
   return users.filter((u) => Number(u.admin) === 1).map((u) => u.uid);
 }
 
+function formatEventTimeVN(rawTime) {
+  const str = String(rawTime || '').trim();
+  if (!str) return '';
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}:\d{2})/);
+  if (match) {
+    return `${match[4]} ${match[3]}/${match[2]}/${match[1]}`;
+  }
+  return str.replace('T', ' ');
+}
+
 async function sendPush({ recipientUids, title, message }) {
   const uniqueUids = [...new Set((recipientUids || []).map(String).filter(Boolean))];
   if (uniqueUids.length === 0 || !APP_CONFIG.PUSH_API_URL) return;
@@ -201,6 +211,7 @@ export const notificationService = {
   // 4. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
   async notifyLeaveReviewedToUser({ recipientUid, approved, reviewerName }) {
     await sendPush({
+      recipientUid,
       recipientUids: [recipientUid],
       title: approved ? 'Đơn nghỉ phép đã được duyệt' : 'Đơn nghỉ phép không được duyệt',
       message: approved
@@ -209,23 +220,21 @@ export const notificationService = {
     });
   },
 
-  // 5. Thông báo cho User (tham gia) và Admin khi có Nhiệm vụ / Sự kiện mới
-  async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location, creatorUid }) {
-    const adminUids = getAdminUids(users);
-    const targetUsers =
-      Array.isArray(participantUids) && participantUids.length > 0
-        ? participantUids
-        : users.map((u) => u.uid);
-
-    const recipients = [...new Set([...targetUsers, ...adminUids])].filter(
+  // 5. Thông báo đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
+  async notifyEventCreated({ users, eventTitle, eventType, startTime, location, creatorUid }) {
+    const allUserUids = (users || []).map((u) => u.uid).filter(Boolean);
+    const recipients = [...new Set(allUserUids)].filter(
       (uid) => uid !== creatorUid
     );
 
+    const formattedTime = formatEventTimeVN(startTime);
+    const timeText = formattedTime ? ` (${formattedTime})` : '';
     const locText = location ? ` • Địa điểm: ${location}` : '';
+
     await sendPush({
       recipientUids: recipients,
       title: `${eventType || 'Nhiệm vụ / Sự kiện'} mới`,
-      message: `${eventTitle} (${startTime.replace('T', ' ')})${locText}`,
+      message: `${eventTitle}${timeText}${locText}`,
     });
   },
 
