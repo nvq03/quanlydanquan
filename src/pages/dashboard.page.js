@@ -1,6 +1,6 @@
 /**
 - Trang Tổng quan đơn vị (Dashboard)
-- - Hiển thị số liệu quân số, công việc, đơn nghỉ phép, lỗi vi phạm, lịch sắp tới & công việc trong ngày.
+- - Hiển thị số liệu quân số (Tổng quân số, Đang làm, Chờ giao nhiệm vụ, Nghỉ phép) kèm danh sách chi tiết từng người khi nhấn vào.
 - - Hỗ trợ cả User và Admin nhấn "Hoàn thành" trực tiếp tại mục "Công việc hôm nay" hoặc mở xem chi tiết hình ảnh.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
@@ -10,6 +10,7 @@ import { openModal } from '../components/modal.component.js';
 import {
   escapeHtml,
   formatDateTime,
+  getInitials,
   renderLeaveFlagBadge,
   renderWorkStatusBadge,
 } from '../utils/format.util.js';
@@ -73,6 +74,35 @@ function formatStartDateTime(rawVal) {
   if (!str) return '';
   if (str.includes('T')) return formatDateTime(str);
   return formatISOToVNDate(str);
+}
+
+function renderMiniUserAvatar(user) {
+  const p = user?.profile || {};
+  const avatarSrc = p.avatar || user?.avatar || '';
+  const displayName = p.ho_ten || user?.email || '';
+  const initials = escapeHtml(getInitials(displayName));
+
+  if (avatarSrc) {
+    return `
+      <div class="w-9 h-9 rounded-full overflow-hidden border border-emerald-200 bg-emerald-50 flex items-center justify-center shrink-0">
+        <img
+          src="${escapeHtml(avatarSrc)}"
+          alt="${escapeHtml(displayName)}"
+          class="w-full h-full object-cover"
+          onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+        />
+        <span style="display:none" class="w-full h-full items-center justify-center bg-emerald-100 text-emerald-700 font-bold text-xs">
+          ${initials}
+        </span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="w-9 h-9 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
+      ${initials}
+    </div>
+  `;
 }
 
 async function syncUserWorkStatusByUid(uid, state) {
@@ -273,7 +303,31 @@ export function renderDashboardPage(container, state, navigate) {
     ? tasks
     : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
 
-  const onLeaveCount = users.filter((u) => Number(u.nghi_phep) === 1).length;
+  // Phân loại quân số theo trạng thái công việc thực tế
+  const workingTasksByUid = new Map();
+  tasks.forEach((t) => {
+    if (t.status === WORK_STATUS.IN_PROGRESS) {
+      getTaskAssigneeUids(t).forEach((uid) => {
+        if (users.some((u) => u.uid === uid)) {
+          if (!workingTasksByUid.has(uid)) {
+            workingTasksByUid.set(uid, []);
+          }
+          workingTasksByUid.get(uid).push(t);
+        }
+      });
+    }
+  });
+
+  const workingUsers = users.filter((u) => workingTasksByUid.has(u.uid));
+  const onLeaveUsers = users.filter((u) => Number(u.nghi_phep) === 1);
+  const waitingUsers = users.filter(
+    (u) => Number(u.nghi_phep) !== 1 && !workingTasksByUid.has(u.uid)
+  );
+
+  const workingCount = workingUsers.length;
+  const onLeaveCount = onLeaveUsers.length;
+  const waitingCount = waitingUsers.length;
+
   const inProgressTasksCount = visibleTasks.filter(
     (t) => t.status === WORK_STATUS.IN_PROGRESS
   ).length;
@@ -332,44 +386,72 @@ export function renderDashboardPage(container, state, navigate) {
 
       <!-- 4 Thẻ thống kê tổng quan -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
-          <div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-start justify-between gap-3">
+          <div class="min-w-0 flex-1">
             <p class="text-xs font-medium text-slate-500">Tổng quân số</p>
             <p class="text-2xl font-extrabold text-slate-900 mt-1">${users.length} người</p>
-            <p class="text-xs text-slate-400 mt-1">${onLeaveCount} đang nghỉ phép</p>
+            <div class="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] font-semibold">
+              <button
+                type="button"
+                data-open-manpower="working"
+                title="Nhấn để xem danh sách nhân sự đang làm nhiệm vụ"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200/80 transition cursor-pointer whitespace-nowrap"
+              >
+                <span>Đang làm: ${workingCount}</span>
+                <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
+              </button>
+              <button
+                type="button"
+                data-open-manpower="waiting"
+                title="Nhấn để xem danh sách nhân sự đang chờ giao nhiệm vụ"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition cursor-pointer whitespace-nowrap"
+              >
+                <span>Chờ giao nhiệm vụ: ${waitingCount}</span>
+                <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
+              </button>
+              <button
+                type="button"
+                data-open-manpower="leave"
+                title="Nhấn để xem danh sách nhân sự đang nghỉ phép"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/80 transition cursor-pointer whitespace-nowrap"
+              >
+                <span>Nghỉ phép: ${onLeaveCount}</span>
+                <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
+              </button>
+            </div>
           </div>
           <span class="w-11 h-11 rounded-xl bg-emerald-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
             <i class="fa-solid fa-users"></i>
           </span>
         </div>
 
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-start justify-between gap-3">
           <div>
             <p class="text-xs font-medium text-slate-500">Công việc đang xử lý</p>
             <p class="text-2xl font-extrabold text-slate-900 mt-1">${inProgressTasksCount} việc</p>
-            <p class="text-xs text-slate-400 mt-1">Tổng cộng ${visibleTasks.length} công việc</p>
+            <p class="text-xs text-slate-400 mt-1.5">Tổng cộng ${visibleTasks.length} công việc</p>
           </div>
           <span class="w-11 h-11 rounded-xl bg-amber-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
             <i class="fa-solid fa-list-check"></i>
           </span>
         </div>
 
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-start justify-between gap-3">
           <div>
             <p class="text-xs font-medium text-slate-500">Đơn nghỉ phép chờ duyệt</p>
             <p class="text-2xl font-extrabold text-slate-900 mt-1">${pendingLeavesCount} đơn</p>
-            <p class="text-xs text-slate-400 mt-1">${isAdmin ? 'Cần chỉ huy xét duyệt' : 'Đơn của cá nhân'}</p>
+            <p class="text-xs text-slate-400 mt-1.5">${isAdmin ? 'Cần chỉ huy xét duyệt' : 'Đơn của cá nhân'}</p>
           </div>
           <span class="w-11 h-11 rounded-xl bg-sky-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
             <i class="fa-solid fa-plane-departure"></i>
           </span>
         </div>
 
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-start justify-between gap-3">
           <div>
             <p class="text-xs font-medium text-slate-500">Lỗi vi phạm đã ghi</p>
             <p class="text-2xl font-extrabold text-slate-900 mt-1">${visibleViolationsCount} lượt</p>
-            <p class="text-xs text-slate-400 mt-1">Theo dõi kỷ luật đơn vị</p>
+            <p class="text-xs text-slate-400 mt-1.5">Theo dõi kỷ luật đơn vị</p>
           </div>
           <span class="w-11 h-11 rounded-xl bg-rose-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
             <i class="fa-solid fa-triangle-exclamation"></i>
@@ -471,6 +553,191 @@ export function renderDashboardPage(container, state, navigate) {
   `;
 
   mountVNDateTimeControls(container);
+
+  /**
+   * Modal hiển thị danh sách nhân sự Đang làm / Chờ giao nhiệm vụ / Nghỉ phép
+   */
+  function openManpowerModal(initialTab = 'working') {
+    let activeTab = ['working', 'waiting', 'leave'].includes(initialTab) ? initialTab : 'working';
+
+    const modal = openModal({
+      title: `Phân bổ quân số đơn vị (${users.length} người)`,
+      bodyHtml: `
+        <div class="space-y-4">
+          <!-- Thanh chuyển tab nhanh -->
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-manpower-tab="working"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition"
+            >
+              <i class="fa-solid fa-person-digging mr-1.5"></i>Đang làm (${workingCount})
+            </button>
+            <button
+              type="button"
+              data-manpower-tab="waiting"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition"
+            >
+              <i class="fa-solid fa-user-clock mr-1.5"></i>Chờ giao nhiệm vụ (${waitingCount})
+            </button>
+            <button
+              type="button"
+              data-manpower-tab="leave"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition"
+            >
+              <i class="fa-solid fa-plane-departure mr-1.5"></i>Nghỉ phép (${onLeaveCount})
+            </button>
+          </div>
+
+          <div id="manpower-modal-body"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <div>
+              ${isAdmin
+          ? `
+                <button
+                  type="button"
+                  id="manpower-goto-tasks-btn"
+                  class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                >
+                  <i class="fa-solid fa-plus mr-1"></i>Giao công việc
+                </button>
+              `
+          : ''
+        }
+            </div>
+            <button
+              type="button"
+              id="manpower-close-btn"
+              class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      `,
+    });
+
+    const bodyEl = document.getElementById('manpower-modal-body');
+    const tabButtons = document.querySelectorAll('[data-manpower-tab]');
+
+    function renderManpowerTab() {
+      tabButtons.forEach((btn) => {
+        const isCurrent = btn.dataset.manpowerTab === activeTab;
+        if (btn.dataset.manpowerTab === 'working') {
+          btn.className = isCurrent
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-amber-500 text-white border-amber-500 shadow-sm transition'
+            : 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-amber-50/70 hover:bg-amber-100 text-amber-800 border-amber-200 transition';
+        } else if (btn.dataset.manpowerTab === 'waiting') {
+          btn.className = isCurrent
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-emerald-600 text-white border-emerald-600 shadow-sm transition'
+            : 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 border-emerald-200 transition';
+        } else {
+          btn.className = isCurrent
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-sky-600 text-white border-sky-600 shadow-sm transition'
+            : 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-sky-50/70 hover:bg-sky-100 text-sky-800 border-sky-200 transition';
+        }
+      });
+
+      if (!bodyEl) return;
+
+      let targetList = workingUsers;
+      let emptyText = 'Hiện không có nhân sự nào đang thực hiện công việc.';
+      if (activeTab === 'waiting') {
+        targetList = waitingUsers;
+        emptyText = 'Tất cả nhân sự đang công tác đều đã được giao nhiệm vụ.';
+      } else if (activeTab === 'leave') {
+        targetList = onLeaveUsers;
+        emptyText = 'Hiện không có nhân sự nào đang nghỉ phép.';
+      }
+
+      if (targetList.length === 0) {
+        bodyEl.innerHTML = `
+          <div class="py-10 text-center text-sm text-slate-400 rounded-xl border border-dashed border-slate-200">
+            ${emptyText}
+          </div>
+        `;
+        return;
+      }
+
+      bodyEl.innerHTML = `
+        <div class="max-h-[55vh] overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+          ${targetList
+          .map((u, index) => {
+            const p = u.profile || {};
+            const fullName = p.ho_ten || u.email || u.uid;
+            const roleText = p.chuc_vu || 'Chiến sĩ dân quân';
+            const phoneText = p.sdt || '';
+            const activeTasks = workingTasksByUid.get(u.uid) || [];
+
+            return `
+                <div class="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-5 text-xs font-bold text-slate-400 text-center shrink-0">${index + 1}</span>
+                    ${renderMiniUserAvatar(u)}
+                    <div class="min-w-0">
+                      <p class="font-bold text-sm text-slate-900 truncate">${escapeHtml(fullName)}</p>
+                      <p class="text-xs text-slate-500 truncate">
+                        ${escapeHtml(roleText)}${phoneText ? ` • ${escapeHtml(phoneText)}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="sm:text-right pl-8 sm:pl-0 shrink-0 max-w-full sm:max-w-[52%]">
+                    ${activeTab === 'working'
+                ? `<div class="flex flex-wrap sm:justify-end gap-1">
+                            ${activeTasks
+                  .map(
+                    (t) => `
+                                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80">
+                                  <i class="fa-solid fa-spinner text-[10px] text-amber-600"></i>
+                                  <span class="truncate max-w-[200px]">${escapeHtml(t.title)}</span>
+                                </span>
+                              `
+                  )
+                  .join('')}
+                          </div>`
+                : activeTab === 'waiting'
+                  ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
+                            <i class="fa-regular fa-circle-check"></i>Sẵn sàng nhận việc
+                          </span>`
+                  : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
+                            <i class="fa-solid fa-plane"></i>Đang nghỉ phép
+                          </span>`
+              }
+                  </div>
+                </div>
+              `;
+          })
+          .join('')}
+        </div>
+      `;
+    }
+
+    renderManpowerTab();
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.manpowerTab;
+        renderManpowerTab();
+      });
+    });
+
+    document.getElementById('manpower-goto-tasks-btn')?.addEventListener('click', () => {
+      modal.close();
+      navigate('tasks');
+    });
+
+    document.getElementById('manpower-close-btn')?.addEventListener('click', () => {
+      modal.close();
+    });
+  }
+
+  container.querySelectorAll('[data-open-manpower]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openManpowerModal(btn.dataset.openManpower);
+    });
+  });
 
   function openTaskDetailModal(task) {
     const assigneeUids = getTaskAssigneeUids(task);
