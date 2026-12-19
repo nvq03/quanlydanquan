@@ -1,5 +1,6 @@
 /**
 - Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu, avatar).
+- Chức vụ mặc định "Chiến sĩ dân quân"; User không được tự sửa, chỉ Admin mới có quyền thay đổi.
  */
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -13,6 +14,8 @@ import {
   parseVNDateToISO,
   renderVNDateField,
 } from '../utils/vn-datetime.util.js';
+
+const DEFAULT_ROLE = 'Chiến sĩ dân quân';
 
 function fillInitialVNDate(id, rawVal) {
   const str = String(rawVal || '').trim();
@@ -37,7 +40,7 @@ function fillInitialVNDate(id, rawVal) {
 }
 
 /**
- * Cắt vuông giữa ảnh và nén về kích thước 256x256 JPEG (~20KB) để lưu nhanh lên Firebase
+- Cắt vuông giữa ảnh và nén về kích thước nhỏ JPEG để lưu nhanh lên Firebase
  */
 function compressAvatarImage(file, size = 160, quality = 0.72) {
   return new Promise((resolve, reject) => {
@@ -77,12 +80,14 @@ function compressAvatarImage(file, size = 160, quality = 0.72) {
 export function renderProfilePage(container, state, reloadApp) {
   const { currentUser } = state;
   const p = currentUser.profile || {};
+  const isAdmin = Number(currentUser.admin) === 1;
+  const currentRole = String(p.chuc_vu || '').trim() || DEFAULT_ROLE;
   let currentAvatar = p.avatar || currentUser.avatar || '';
 
   async function saveAvatarToCloud(nextAvatar) {
     await userService.updateProfile(currentUser.uid, {
       ho_ten: p.ho_ten || '',
-      chuc_vu: p.chuc_vu || '',
+      chuc_vu: currentRole,
       sdt: p.sdt || '',
       ngay_sinh: p.ngay_sinh || '',
       ngay_nhap_ngu: p.ngay_nhap_ngu || '',
@@ -166,8 +171,40 @@ export function renderProfilePage(container, state, reloadApp) {
             <input name="ho_ten" type="text" required value="${escapeHtml(p.ho_ten)}" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Chức vụ</label>
-            <input name="chuc_vu" type="text" value="${escapeHtml(p.chuc_vu)}" placeholder="VD: Tiểu đội trưởng, Chiến sĩ..." class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">
+              Chức vụ ${isAdmin ? '' : '<span class="font-normal text-slate-400">(Chỉ Admin được thay đổi)</span>'}
+            </label>
+            ${isAdmin
+      ? `
+              <input
+                name="chuc_vu"
+                type="text"
+                list="profile-role-suggestions"
+                value="${escapeHtml(currentRole)}"
+                placeholder="VD: Tiểu đội trưởng, Trung đội trưởng..."
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+              />
+              <datalist id="profile-role-suggestions">
+                <option value="Chiến sĩ dân quân"></option>
+                <option value="Tiểu đội trưởng"></option>
+                <option value="Trung đội trưởng"></option>
+                <option value="Phó chỉ huy trưởng"></option>
+                <option value="Chỉ huy trưởng"></option>
+              </datalist>
+            `
+      : `
+              <div class="relative">
+                <input
+                  type="text"
+                  value="${escapeHtml(currentRole)}"
+                  readonly
+                  disabled
+                  class="w-full pl-3.5 pr-8 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed outline-none"
+                />
+                <i class="fa-solid fa-lock text-xs text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              </div>
+            `
+    }
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Số điện thoại</label>
@@ -260,10 +297,14 @@ export function renderProfilePage(container, state, reloadApp) {
       return;
     }
 
+    const nextRole = isAdmin
+      ? String(fd.get('chuc_vu') || '').trim() || currentRole
+      : currentRole;
+
     try {
       await userService.updateProfile(currentUser.uid, {
         ho_ten: fd.get('ho_ten'),
-        chuc_vu: fd.get('chuc_vu'),
+        chuc_vu: nextRole,
         sdt: fd.get('sdt'),
         ngay_sinh: ngaySinh,
         ngay_nhap_ngu: ngayNhapNgu,

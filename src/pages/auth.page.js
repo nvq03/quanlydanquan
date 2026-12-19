@@ -5,6 +5,8 @@ import { APP_CONFIG } from '../config/app.config.js';
 import { authService } from '../services/auth.service.js';
 import { showToast } from '../utils/toast.util.js';
 
+const DEFAULT_ROLE = 'Chiến sĩ dân quân';
+
 export function renderAuthPage(container, onAuthSuccess) {
   let mode = 'login'; // 'login' | 'register'
 
@@ -45,8 +47,20 @@ export function renderAuthPage(container, onAuthSuccess) {
                   <input name="sdt" type="tel" placeholder="0905..." class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1.5">Chức vụ</label>
-                  <input name="chuc_vu" type="text" value="Chiến sĩ dân quân" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+                  <label class="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Chức vụ <span class="font-normal text-slate-400">(Mặc định)</span>
+                  </label>
+                  <div class="relative">
+                    <input
+                      name="chuc_vu"
+                      type="text"
+                      value="${DEFAULT_ROLE}"
+                      readonly
+                      disabled
+                      class="w-full pl-3.5 pr-8 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed outline-none"
+                    />
+                    <i class="fa-solid fa-lock text-[11px] text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                  </div>
                 </div>
               </div>
             `
@@ -127,7 +141,7 @@ export function renderAuthPage(container, onAuthSuccess) {
             password: fd.get('password'),
             ho_ten: fd.get('ho_ten'),
             sdt: fd.get('sdt'),
-            chuc_vu: fd.get('chuc_vu'),
+            chuc_vu: DEFAULT_ROLE,
           });
           showToast(
             'Đăng ký thành công! Tài khoản đang chờ Admin duyệt mới có thể đăng nhập.',

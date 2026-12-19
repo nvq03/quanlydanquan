@@ -1,7 +1,7 @@
 /**
 - Trang Quản lý Lực Lượng (Dành cho Admin).
-- - Hiển thị danh sách quân số kèm ảnh đại diện cá nhân, chức vụ, SĐT, trạng thái duyệt, phân quyền, nghỉ phép & công việc.
-- - Hỗ trợ tìm kiếm nhanh, xem chi tiết hồ sơ, duyệt/khóa tài khoản, phân quyền Admin/User và xóa nhân sự.
+- - Hiển thị danh sách quân số kèm ảnh đại diện cá nhân, chức vụ, SĐT, trạng thái duyệt, phân quyền & nghỉ phép.
+- - Hỗ trợ tìm kiếm nhanh, xem chi tiết hồ sơ, chỉnh sửa chức vụ nhân sự, duyệt/khóa tài khoản, phân quyền Admin/User và xóa nhân sự.
  */
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -12,12 +12,12 @@ import {
   formatDate,
   getInitials,
   renderLeaveFlagBadge,
-  renderWorkStatusBadge,
 } from '../utils/format.util.js';
 import { showToast } from '../utils/toast.util.js';
 
 const USERS_COLLECTION = COLLECTIONS.USERS || 'users';
 const PROFILES_COLLECTION = COLLECTIONS.PROFILES || 'profiles';
+const DEFAULT_ROLE = 'Chiến sĩ dân quân';
 
 function normalizeSearchText(str) {
   return String(str || '')
@@ -130,6 +130,7 @@ export function renderUsersPage(container, state, reloadApp) {
     const approved = isUserApproved(u);
     const targetIsAdmin = Number(u.admin) === 1;
     const isSelf = u.uid === currentUser.uid;
+    const currentRole = String(p.chuc_vu || '').trim() || DEFAULT_ROLE;
 
     const modal = openModal({
       title: 'Thông tin chi tiết nhân sự',
@@ -153,17 +154,43 @@ export function renderUsersPage(container, state, reloadApp) {
           : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200/80 text-slate-700">User (0)</span>'
         }
                 ${renderLeaveFlagBadge(u.nghi_phep)}
-                ${renderWorkStatusBadge(u.cong_viec)}
               </div>
             </div>
           </div>
 
           <!-- Thông tin lý lịch -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div class="p-3 rounded-xl border border-slate-200/80 bg-white">
-              <span class="text-slate-400 block mb-0.5">Chức vụ</span>
-              <span class="font-bold text-slate-800 text-sm">${escapeHtml(p.chuc_vu || '—')}</span>
+            <div class="p-3 rounded-xl border border-slate-200/80 bg-white sm:col-span-2">
+              <div class="flex flex-wrap items-center justify-between gap-1 mb-1.5">
+                <label for="modal-chuc-vu-input" class="text-slate-400">Chức vụ</label>
+                <span class="text-[11px] text-slate-400">Chỉ Admin được thay đổi</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input
+                  id="modal-chuc-vu-input"
+                  type="text"
+                  list="modal-chuc-vu-suggestions"
+                  value="${escapeHtml(currentRole)}"
+                  placeholder="Nhập chức vụ..."
+                  class="flex-1 min-w-0 px-3 py-2 text-sm font-semibold text-slate-800 rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+                />
+                <datalist id="modal-chuc-vu-suggestions">
+                  <option value="Chiến sĩ dân quân"></option>
+                  <option value="Tiểu đội trưởng"></option>
+                  <option value="Trung đội trưởng"></option>
+                  <option value="Phó chỉ huy trưởng"></option>
+                  <option value="Chỉ huy trưởng"></option>
+                </datalist>
+                <button
+                  type="button"
+                  id="modal-save-chuc-vu-btn"
+                  class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shrink-0 whitespace-nowrap"
+                >
+                  <i class="fa-solid fa-floppy-disk mr-1"></i>Lưu
+                </button>
+              </div>
             </div>
+
             <div class="p-3 rounded-xl border border-slate-200/80 bg-white">
               <span class="text-slate-400 block mb-0.5">Số điện thoại</span>
               <span class="font-bold text-slate-800 text-sm">${escapeHtml(p.sdt || '—')}</span>
@@ -176,7 +203,7 @@ export function renderUsersPage(container, state, reloadApp) {
               <span class="text-slate-400 block mb-0.5">Ngày nhập ngũ</span>
               <span class="font-bold text-slate-800 text-sm">${p.ngay_nhap_ngu ? escapeHtml(formatDate(p.ngay_nhap_ngu)) : '—'}</span>
             </div>
-            <div class="p-3 rounded-xl border border-slate-200/80 bg-white sm:col-span-2">
+            <div class="p-3 rounded-xl border border-slate-200/80 bg-white">
               <span class="text-slate-400 block mb-0.5">Trình độ học vấn / chuyên môn</span>
               <span class="font-bold text-slate-800 text-sm">${escapeHtml(p.trinh_do || '—')}</span>
             </div>
@@ -226,6 +253,72 @@ export function renderUsersPage(container, state, reloadApp) {
           </div>
         </div>
       `,
+    });
+
+    const roleInput = document.getElementById('modal-chuc-vu-input');
+    const saveRoleBtn = document.getElementById('modal-save-chuc-vu-btn');
+
+    async function saveUserChucVu() {
+      const nextRole = String(roleInput?.value || '').trim();
+      if (!nextRole) {
+        showToast('Vui lòng nhập chức vụ.', 'error');
+        roleInput?.focus();
+        return;
+      }
+
+      if (nextRole === currentRole) {
+        showToast('Chức vụ không thay đổi.', 'info');
+        return;
+      }
+
+      if (saveRoleBtn) {
+        saveRoleBtn.disabled = true;
+        saveRoleBtn.classList.add('opacity-60');
+        saveRoleBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-1"></i>Đang lưu...';
+      }
+
+      try {
+        await userService.updateProfile(u.uid, {
+          ho_ten: p.ho_ten || '',
+          chuc_vu: nextRole,
+          sdt: p.sdt || '',
+          ngay_sinh: p.ngay_sinh || '',
+          ngay_nhap_ngu: p.ngay_nhap_ngu || '',
+          trinh_do: p.trinh_do || '',
+          dia_chi: p.dia_chi || '',
+          avatar: p.avatar || u.avatar || '',
+        });
+
+        try {
+          await dbAdapter.updateById(
+            PROFILES_COLLECTION,
+            u.uid,
+            { chuc_vu: nextRole },
+            'uid'
+          );
+        } catch (_) {
+          // Bỏ qua nếu dữ liệu profile lưu lồng bên trong bảng users
+        }
+
+        showToast(`Đã cập nhật chức vụ thành "${nextRole}"!`, 'success');
+        modal.close();
+        await reloadApp();
+      } catch (err) {
+        showToast(err.message || 'Không thể cập nhật chức vụ.', 'error');
+        if (saveRoleBtn) {
+          saveRoleBtn.disabled = false;
+          saveRoleBtn.classList.remove('opacity-60');
+          saveRoleBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i>Lưu';
+        }
+      }
+    }
+
+    saveRoleBtn?.addEventListener('click', saveUserChucVu);
+    roleInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveUserChucVu();
+      }
     });
 
     document.getElementById('modal-close-user-btn')?.addEventListener('click', () => {
@@ -309,7 +402,7 @@ export function renderUsersPage(container, state, reloadApp) {
                   <div class="min-w-0 flex-1">
                     <p class="font-bold text-sm text-slate-900 truncate">${escapeHtml(p.ho_ten || 'Chưa cập nhật')}</p>
                     <p class="text-xs text-slate-500 truncate">${escapeHtml(u.email || '')}</p>
-                    <p class="text-xs text-slate-600 mt-0.5">${escapeHtml(p.chuc_vu || '—')} • ${escapeHtml(p.sdt || '—')}</p>
+                    <p class="text-xs text-slate-600 mt-0.5">${escapeHtml(p.chuc_vu || DEFAULT_ROLE)} • ${escapeHtml(p.sdt || '—')}</p>
                   </div>
                 </div>
 
@@ -323,7 +416,6 @@ export function renderUsersPage(container, state, reloadApp) {
               : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">User (0)</span>'
             }
                   ${renderLeaveFlagBadge(u.nghi_phep)}
-                  ${renderWorkStatusBadge(u.cong_viec)}
                 </div>
 
                 <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -355,7 +447,7 @@ export function renderUsersPage(container, state, reloadApp) {
 
       <!-- Desktop Table View -->
       <div class="hidden md:block bg-white rounded-2xl border border-slate-200 overflow-x-auto">
-        <table class="w-full min-w-[920px] text-sm text-left">
+        <table class="w-full min-w-[780px] text-sm text-left">
           <thead class="text-xs uppercase bg-slate-50/80 text-slate-500 border-b border-slate-200">
             <tr>
               <th class="py-3.5 px-5 whitespace-nowrap">Nhân sự</th>
@@ -363,7 +455,6 @@ export function renderUsersPage(container, state, reloadApp) {
               <th class="py-3.5 px-4 whitespace-nowrap">Trạng thái</th>
               <th class="py-3.5 px-4 whitespace-nowrap">Quyền</th>
               <th class="py-3.5 px-4 whitespace-nowrap">Nghỉ phép</th>
-              <th class="py-3.5 px-4 whitespace-nowrap">Công việc</th>
               <th class="py-3.5 px-5 text-right whitespace-nowrap">Thao tác</th>
             </tr>
           </thead>
@@ -387,7 +478,7 @@ export function renderUsersPage(container, state, reloadApp) {
                       </div>
                     </td>
                     <td class="py-3.5 px-4 whitespace-nowrap">
-                      <p class="font-semibold text-slate-800">${escapeHtml(p.chuc_vu || '—')}</p>
+                      <p class="font-semibold text-slate-800">${escapeHtml(p.chuc_vu || DEFAULT_ROLE)}</p>
                       <p class="text-xs text-slate-500">${escapeHtml(p.sdt || '—')}</p>
                     </td>
                     <td class="py-3.5 px-4 whitespace-nowrap">
@@ -404,9 +495,6 @@ export function renderUsersPage(container, state, reloadApp) {
                     </td>
                     <td class="py-3.5 px-4 whitespace-nowrap">
                       ${renderLeaveFlagBadge(u.nghi_phep)}
-                    </td>
-                    <td class="py-3.5 px-4 whitespace-nowrap">
-                      ${renderWorkStatusBadge(u.cong_viec)}
                     </td>
                     <td class="py-3.5 px-5 text-right whitespace-nowrap">
                       <div class="inline-flex items-center justify-end gap-2">
