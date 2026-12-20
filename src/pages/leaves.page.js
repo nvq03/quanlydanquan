@@ -763,7 +763,7 @@ export function renderLeavesPage(container, state, reloadApp) {
     const toTime = `${fd.get('to_hour')}:${fd.get('to_minute')}`;
 
     try {
-      const created = await leaveService.createRequest({
+      await leaveService.createRequest({
         uid: currentUser.uid,
         type: requestType,
         from_date: fromDateISO,
@@ -772,34 +772,6 @@ export function renderLeavesPage(container, state, reloadApp) {
         to_time: toTime,
         reason,
       });
-
-      // Đảm bảo trường type luôn được lưu vào cơ sở dữ liệu ngay cả khi leaveService.createRequest chưa khai báo trường này
-      let createdId =
-        typeof created === 'string' ? created : created?._docId || created?.id || '';
-      if (!createdId) {
-        const latestLeaves = await dbAdapter.getAll(LEAVES_COLLECTION);
-        const matched = latestLeaves
-          .filter(
-            (l) =>
-              l.uid === currentUser.uid &&
-              l.from_date === fromDateISO &&
-              l.to_date === toDateISO &&
-              String(l.reason || '').trim() === reason
-          )
-          .sort((a, b) =>
-            String(b.created_at || b.id || '').localeCompare(String(a.created_at || a.id || ''))
-          )[0];
-        createdId = matched?._docId || matched?.id || '';
-      }
-
-      if (createdId) {
-        await dbAdapter.updateById(
-          LEAVES_COLLECTION,
-          createdId,
-          { type: requestType },
-          'id'
-        );
-      }
 
       await notificationService.notifyLeaveSubmittedToAdmins({
         users,

@@ -81,7 +81,7 @@ export const leaveService = {
   /**
 - User gửi đơn xin nghỉ phép kèm thời gian bắt đầu & thời gian kết thúc (giờ Việt Nam).
    */
-  async createRequest({ uid, from_date, from_time, to_date, to_time, reason }) {
+  async createRequest({ uid, type = 'Nghỉ phép', from_date, from_time, to_date, to_time, reason }) {
     if (!from_date || !to_date) {
       throw new Error('Vui lòng nhập đầy đủ ngày bắt đầu và ngày kết thúc (dd/mm/yyyy).');
     }
@@ -125,6 +125,7 @@ export const leaveService = {
     const record = {
       id: generateId('leave'),
       uid,
+      type,
       from_date,
       from_time,
       to_date,
