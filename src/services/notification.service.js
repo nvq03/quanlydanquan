@@ -335,25 +335,43 @@ export const notificationService = {
     });
   },
 
-  // 4. Thông báo cho Admin khi có đơn xin nghỉ phép mới cần duyệt
-  async notifyLeaveSubmittedToAdmins({ users, senderUser, fromDateVN, fromTime, toDateVN, toTime, reason }) {
+  // 4. Thông báo cho Admin khi có đơn nghỉ phép / đăng ký ra ngoài mới cần duyệt
+  async notifyLeaveSubmittedToAdmins({
+    users,
+    senderUser,
+    requestType,
+    fromDateVN,
+    fromTime,
+    toDateVN,
+    toTime,
+    reason,
+  }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== senderUser.uid);
     const senderName = senderUser.profile?.ho_ten || senderUser.email;
+    const strType = String(requestType || '').trim().toLowerCase();
+    const isOut = strType === 'ra_ngoai' || strType.includes('ra ngoài');
+    const typeLabel = isOut ? 'đăng ký ra ngoài' : 'xin nghỉ phép';
+    const actionLabel = isOut ? 'đăng ký ra ngoài' : 'xin nghỉ';
+
     return sendPush({
       recipientUids: adminUids,
-      title: 'Đơn xin nghỉ phép mới cần duyệt',
-      message: `${senderName} xin nghỉ từ ${fromTime} ${fromDateVN} đến ${toTime} ${toDateVN}. Lý do: ${reason}`,
+      title: `Đơn ${typeLabel} mới cần duyệt`,
+      message: `${senderName} ${actionLabel} từ ${fromTime} ${fromDateVN} đến ${toTime} ${toDateVN}. Lý do: ${reason}`,
     });
   },
 
-  // 5. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
-  async notifyLeaveReviewedToUser({ recipientUid, approved, reviewerName }) {
+  // 5. Thông báo cho User khi đơn nghỉ phép / đăng ký ra ngoài được phê duyệt / từ chối
+  async notifyLeaveReviewedToUser({ recipientUid, requestType, approved, reviewerName }) {
+    const strType = String(requestType || '').trim().toLowerCase();
+    const isOut = strType === 'ra_ngoai' || strType.includes('ra ngoài');
+    const typeLabel = isOut ? 'đăng ký ra ngoài' : 'nghỉ phép';
+
     return sendPush({
       recipientUids: [recipientUid],
-      title: approved ? 'Đơn nghỉ phép đã được duyệt' : 'Đơn nghỉ phép không được duyệt',
+      title: approved ? `Đơn ${typeLabel} đã được duyệt` : `Đơn ${typeLabel} không được duyệt`,
       message: approved
-        ? `${reviewerName || 'Chỉ huy'} đã phê duyệt yêu cầu xin nghỉ phép của bạn.`
-        : `${reviewerName || 'Chỉ huy'} đã từ chối yêu cầu xin nghỉ phép của bạn.`,
+        ? `${reviewerName || 'Chỉ huy'} đã phê duyệt yêu cầu ${typeLabel} của bạn.`
+        : `${reviewerName || 'Chỉ huy'} đã từ chối yêu cầu ${typeLabel} của bạn.`,
     });
   },
 

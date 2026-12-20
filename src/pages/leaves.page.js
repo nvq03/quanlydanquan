@@ -1,5 +1,5 @@
 /**
-- Trang Nghỉ phép (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
+- Trang Nghỉ phép hoặc đăng ký ra ngoài (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
  */
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -15,6 +15,24 @@ import { escapeHtml, renderLeaveFlagBadge, renderLeaveRequestBadge } from '../ut
 import { showToast } from '../utils/toast.util.js';
 
 const LEAVES_COLLECTION = COLLECTIONS.LEAVES || 'leaves';
+const REQUEST_TYPE_LEAVE = 'Nghỉ phép';
+const REQUEST_TYPE_OUT = 'Đăng ký ra ngoài';
+
+function normalizeRequestType(rawType) {
+  const str = String(rawType || '').trim().toLowerCase();
+  if (str === 'ra_ngoai' || str === 'đăng ký ra ngoài' || str === 'ra ngoài') {
+    return REQUEST_TYPE_OUT;
+  }
+  return REQUEST_TYPE_LEAVE;
+}
+
+function renderRequestTypeBadge(rawType) {
+  const typeLabel = normalizeRequestType(rawType);
+  if (typeLabel === REQUEST_TYPE_OUT) {
+    return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 whitespace-nowrap"><i class="fa-solid fa-door-open text-[10px]"></i>${REQUEST_TYPE_OUT}</span>`;
+  }
+  return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap"><i class="fa-solid fa-plane-departure text-[10px]"></i>${REQUEST_TYPE_LEAVE}</span>`;
+}
 
 function normalizeSearchText(str) {
   return String(str || '')
@@ -67,23 +85,62 @@ function bindVNDateInput(textInput, nativePickerInput, onChangeCallback) {
 
 export function renderLeavesPage(container, state, reloadApp) {
   const { currentUser, users, leaves } = state;
-  const isAdmin = currentUser.admin === 1;
+  const isAdmin = Number(currentUser.admin) === 1;
   const baseLeaves = isAdmin ? leaves : leaves.filter((l) => l.uid === currentUser.uid);
   const nowVN = getVietnamNow();
 
   container.innerHTML = `
     <div class="space-y-6 animate-fade-in">
-      <!-- Form gửi đơn nghỉ phép -->
+      <!-- Form gửi đơn nghỉ phép hoặc đăng ký ra ngoài -->
       <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
             <span class="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-paper-plane"></i></span>
-            <span>Gửi yêu cầu xin nghỉ phép</span>
+            <span>Gửi đơn nghỉ phép hoặc đăng ký ra ngoài</span>
           </h3>
           ${renderLeaveFlagBadge(currentUser.nghi_phep)}
         </div>
 
         <form id="leave-request-form" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Chọn loại đơn -->
+          <div class="lg:col-span-2 space-y-1.5">
+            <label class="block text-xs font-semibold text-slate-600">Loại đơn *</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label
+                data-request-type-card="${REQUEST_TYPE_LEAVE}"
+                class="flex items-center gap-2.5 p-3 rounded-xl border border-sky-500 bg-sky-50/70 ring-2 ring-sky-100 cursor-pointer transition"
+              >
+                <input
+                  type="radio"
+                  name="request_type"
+                  value="${REQUEST_TYPE_LEAVE}"
+                  checked
+                  class="accent-sky-600 w-4 h-4 shrink-0"
+                />
+                <span class="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-xs shrink-0">
+                  <i class="fa-solid fa-plane-departure"></i>
+                </span>
+                <span class="text-sm font-semibold text-slate-800">${REQUEST_TYPE_LEAVE}</span>
+              </label>
+
+              <label
+                data-request-type-card="${REQUEST_TYPE_OUT}"
+                class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:border-indigo-300 cursor-pointer transition"
+              >
+                <input
+                  type="radio"
+                  name="request_type"
+                  value="${REQUEST_TYPE_OUT}"
+                  class="accent-indigo-600 w-4 h-4 shrink-0"
+                />
+                <span class="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-xs shrink-0">
+                  <i class="fa-solid fa-door-open"></i>
+                </span>
+                <span class="text-sm font-semibold text-slate-800">${REQUEST_TYPE_OUT}</span>
+              </label>
+            </div>
+          </div>
+
           <!-- Thời gian bắt đầu -->
           <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
             <label class="block text-xs font-bold text-slate-700">Thời gian bắt đầu (Giờ Việt Nam) *</label>
@@ -178,29 +235,36 @@ export function renderLeavesPage(container, state, reloadApp) {
             </div>
           </div>
 
-          <!-- Lý do xin nghỉ -->
+          <!-- Lý do -->
           <div class="lg:col-span-2">
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Lý do xin nghỉ *</label>
-            <input name="reason" type="text" required placeholder="Nhập lý do cụ thể..." class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
+            <label id="leave-reason-label" for="leave-reason-input" class="block text-xs font-semibold text-slate-600 mb-1.5">Lý do xin nghỉ phép *</label>
+            <input
+              id="leave-reason-input"
+              name="reason"
+              type="text"
+              required
+              placeholder="Nhập lý do cụ thể..."
+              class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+            />
           </div>
 
           <div class="lg:col-span-2 flex justify-end">
             <button type="submit" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition">
-              <i class="fa-solid fa-file-signature mr-1.5"></i>Gửi đơn xin nghỉ
+              <i class="fa-solid fa-file-signature mr-1.5"></i>Gửi đơn
             </button>
           </div>
         </form>
       </div>
 
-      <!-- Danh sách đơn xin nghỉ -->
+      <!-- Danh sách đơn -->
       <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
           <h3 class="text-base font-bold text-slate-900">
-            ${isAdmin ? 'Danh sách đơn xin nghỉ phép của đơn vị' : 'Lịch sử đơn xin nghỉ của tôi'}
+            ${isAdmin ? 'Danh sách đơn nghỉ phép / đăng ký ra ngoài của đơn vị' : 'Lịch sử đơn nghỉ phép / đăng ký ra ngoài của tôi'}
             <span id="leave-list-count" class="text-slate-500 font-semibold">(${baseLeaves.length})</span>
           </h3>
 
-          <!-- Thanh tìm kiếm theo họ tên & ngày bắt đầu nghỉ (dd/mm/yyyy) -->
+          <!-- Thanh tìm kiếm theo họ tên & ngày bắt đầu (dd/mm/yyyy) -->
           <div class="flex flex-wrap items-center gap-2">
             ${isAdmin
       ? `
@@ -225,7 +289,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                   inputmode="numeric"
                   maxlength="10"
                   placeholder="dd/mm/yyyy"
-                  title="Lọc theo ngày bắt đầu nghỉ (dd/mm/yyyy)"
+                  title="Lọc theo ngày bắt đầu (dd/mm/yyyy)"
                   class="w-[125px] pl-3 pr-8 py-2 text-xs rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
                 />
                 <input id="leave-filter-date-picker" type="date" tabindex="-1" class="sr-only" />
@@ -353,6 +417,44 @@ export function renderLeavesPage(container, state, reloadApp) {
     </div>
   `;
 
+  // Đồng bộ giao diện khi chọn loại đơn: Nghỉ phép / Đăng ký ra ngoài
+  const typeCards = container.querySelectorAll('[data-request-type-card]');
+  const typeRadios = container.querySelectorAll('input[name="request_type"]');
+  const reasonLabelEl = document.getElementById('leave-reason-label');
+  const reasonInputEl = document.getElementById('leave-reason-input');
+
+  function syncRequestTypeUI() {
+    const checked = container.querySelector('input[name="request_type"]:checked');
+    const selectedType = normalizeRequestType(checked?.value);
+    const isOut = selectedType === REQUEST_TYPE_OUT;
+
+    typeCards.forEach((card) => {
+      const cardType = card.dataset.requestTypeCard;
+      const isSelected = cardType === selectedType;
+      if (cardType === REQUEST_TYPE_OUT) {
+        card.className = isSelected
+          ? 'flex items-center gap-2.5 p-3 rounded-xl border border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-100 cursor-pointer transition'
+          : 'flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:border-indigo-300 cursor-pointer transition';
+      } else {
+        card.className = isSelected
+          ? 'flex items-center gap-2.5 p-3 rounded-xl border border-sky-500 bg-sky-50/70 ring-2 ring-sky-100 cursor-pointer transition'
+          : 'flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:border-sky-300 cursor-pointer transition';
+      }
+    });
+
+    if (reasonLabelEl) {
+      reasonLabelEl.textContent = isOut ? 'Lý do đăng ký ra ngoài *' : 'Lý do xin nghỉ phép *';
+    }
+    if (reasonInputEl) {
+      reasonInputEl.placeholder = isOut
+        ? 'Nhập lý do ra ngoài cụ thể...'
+        : 'Nhập lý do xin nghỉ cụ thể...';
+    }
+  }
+
+  typeRadios.forEach((radio) => radio.addEventListener('change', syncRequestTypeUI));
+  syncRequestTypeUI();
+
   container.querySelectorAll('[data-open-picker]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const picker = document.getElementById(btn.dataset.openPicker);
@@ -416,13 +518,13 @@ export function renderLeavesPage(container, state, reloadApp) {
 
     if (baseLeaves.length === 0) {
       listContainer.innerHTML =
-        '<p class="py-10 text-center text-sm text-slate-400">Chưa có đơn xin nghỉ phép nào.</p>';
+        '<p class="py-10 text-center text-sm text-slate-400">Chưa có đơn nghỉ phép hoặc đăng ký ra ngoài nào.</p>';
       return;
     }
 
     if (displayLeaves.length === 0) {
       listContainer.innerHTML =
-        '<p class="py-10 text-center text-sm text-slate-400">Không tìm thấy đơn xin nghỉ phép nào phù hợp.</p>';
+        '<p class="py-10 text-center text-sm text-slate-400">Không tìm thấy đơn nào phù hợp.</p>';
       return;
     }
 
@@ -439,6 +541,8 @@ export function renderLeavesPage(container, state, reloadApp) {
           const reviewerName = item.reviewed_by
             ? reviewer?.profile?.ho_ten || reviewer?.email || item.reviewed_by
             : '';
+          const requestType = normalizeRequestType(item.type);
+          const isOut = requestType === REQUEST_TYPE_OUT;
           const endDT = `${item.to_date} ${item.to_time || '23:59'}`;
           const isExpired = item.status === 'approved' && endDT < currentVN.dateTime;
           const isPending = !item.status || item.status === 'pending';
@@ -446,14 +550,23 @@ export function renderLeavesPage(container, state, reloadApp) {
           const fromDisplay = `${item.from_time ? `<span class="font-bold text-slate-800">${escapeHtml(item.from_time)}</span> - ` : ''}<strong>${formatISOToVNDate(item.from_date)}</strong>`;
           const toDisplay = `${item.to_time ? `<span class="font-bold text-slate-800">${escapeHtml(item.to_time)}</span> - ` : ''}<strong>${formatISOToVNDate(item.to_date)}</strong>`;
 
+          const reviewerLabel =
+            item.status === 'rejected'
+              ? 'Người không duyệt:'
+              : isOut
+                ? 'Người duyệt ra ngoài:'
+                : 'Người cho nghỉ phép:';
+
           return `
             <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-bold text-sm text-slate-900">${escapeHtml(u?.profile.ho_ten || u?.email || item.uid)}</span>
+                  ${renderRequestTypeBadge(requestType)}
                   ${renderLeaveRequestBadge(item.status)}
                   ${isExpired
-              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700 whitespace-nowrap">Đã kết thúc kỳ nghỉ</span>'
+              ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700 whitespace-nowrap">${isOut ? 'Đã kết thúc thời gian' : 'Đã kết thúc kỳ nghỉ'
+              }</span>`
               : ''
             }
                 </div>
@@ -462,7 +575,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                 </p>
                 <p class="text-xs text-slate-500"><strong>Lý do:</strong> ${escapeHtml(item.reason)}</p>
                 ${reviewerName
-              ? `<p class="text-xs ${item.status === 'rejected' ? 'text-rose-600' : 'text-emerald-700'}"><i class="fa-solid fa-user-check mr-1"></i><strong>${item.status === 'rejected' ? 'Người không duyệt:' : 'Người cho nghỉ phép:'}</strong> ${escapeHtml(reviewerName)}</p>`
+              ? `<p class="text-xs ${item.status === 'rejected' ? 'text-rose-600' : 'text-emerald-700'}"><i class="fa-solid fa-user-check mr-1"></i><strong>${reviewerLabel}</strong> ${escapeHtml(reviewerName)}</p>`
               : ''
             }
               </div>
@@ -472,7 +585,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                   ${isPending
                 ? `
                     <button type="button" data-approve="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition whitespace-nowrap">
-                      <i class="fa-solid fa-check mr-1"></i>Cho nghỉ (1)
+                      <i class="fa-solid fa-check mr-1"></i>${isOut ? 'Cho ra ngoài (1)' : 'Cho nghỉ (1)'}
                     </button>
                     <button type="button" data-reject="${item.id}" data-uid="${item.uid}" class="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-semibold transition whitespace-nowrap">
                       <i class="fa-solid fa-xmark mr-1"></i>Không duyệt (0)
@@ -484,7 +597,7 @@ export function renderLeavesPage(container, state, reloadApp) {
                     type="button"
                     data-delete-leave="${item.id}"
                     data-uid="${item.uid}"
-                    title="Xóa đơn xin nghỉ phép"
+                    title="Xóa đơn"
                     class="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition shrink-0"
                   >
                     <i class="fa-solid fa-trash-can text-xs"></i>
@@ -515,6 +628,13 @@ export function renderLeavesPage(container, state, reloadApp) {
   listContainer?.addEventListener('click', async (e) => {
     const approveBtn = e.target.closest('[data-approve]');
     if (approveBtn) {
+      const targetItem = leaves.find(
+        (l) =>
+          String(l.id) === String(approveBtn.dataset.approve) ||
+          String(l._docId) === String(approveBtn.dataset.approve)
+      );
+      const requestType = normalizeRequestType(targetItem?.type);
+
       try {
         await leaveService.reviewRequest(
           approveBtn.dataset.approve,
@@ -525,11 +645,12 @@ export function renderLeavesPage(container, state, reloadApp) {
 
         await notificationService.notifyLeaveReviewedToUser({
           recipientUid: approveBtn.dataset.uid,
+          requestType,
           approved: true,
           reviewerName: currentUser.profile?.ho_ten || currentUser.email,
         });
 
-        showToast('Đã duyệt nghỉ phép (nghi_phep = 1).', 'success');
+        showToast(`Đã duyệt đơn ${requestType.toLowerCase()} (nghi_phep = 1).`, 'success');
         await reloadApp();
       } catch (err) {
         showToast(err.message, 'error');
@@ -539,6 +660,13 @@ export function renderLeavesPage(container, state, reloadApp) {
 
     const rejectBtn = e.target.closest('[data-reject]');
     if (rejectBtn) {
+      const targetItem = leaves.find(
+        (l) =>
+          String(l.id) === String(rejectBtn.dataset.reject) ||
+          String(l._docId) === String(rejectBtn.dataset.reject)
+      );
+      const requestType = normalizeRequestType(targetItem?.type);
+
       try {
         await leaveService.reviewRequest(
           rejectBtn.dataset.reject,
@@ -549,11 +677,12 @@ export function renderLeavesPage(container, state, reloadApp) {
 
         await notificationService.notifyLeaveReviewedToUser({
           recipientUid: rejectBtn.dataset.uid,
+          requestType,
           approved: false,
           reviewerName: currentUser.profile?.ho_ten || currentUser.email,
         });
 
-        showToast('Đã từ chối đơn nghỉ phép (nghi_phep = 0).', 'info');
+        showToast(`Đã từ chối đơn ${requestType.toLowerCase()} (nghi_phep = 0).`, 'info');
         await reloadApp();
       } catch (err) {
         showToast(err.message, 'error');
@@ -563,7 +692,7 @@ export function renderLeavesPage(container, state, reloadApp) {
 
     const deleteBtn = e.target.closest('[data-delete-leave]');
     if (deleteBtn) {
-      if (!confirm('Bạn có chắc muốn xóa đơn xin nghỉ phép này?')) return;
+      if (!confirm('Bạn có chắc muốn xóa đơn này?')) return;
 
       const leaveId = deleteBtn.dataset.deleteLeave;
       const targetUid = deleteBtn.dataset.uid;
@@ -599,21 +728,23 @@ export function renderLeavesPage(container, state, reloadApp) {
           }
         }
 
-        showToast('Đã xóa đơn xin nghỉ phép.', 'info');
+        showToast('Đã xóa đơn.', 'info');
         await reloadApp();
       } catch (err) {
-        showToast(err.message || 'Không thể xóa đơn xin nghỉ phép.', 'error');
+        showToast(err.message || 'Không thể xóa đơn.', 'error');
       }
     }
   });
 
-  // Gửi đơn xin nghỉ phép mới
+  // Gửi đơn nghỉ phép hoặc đăng ký ra ngoài mới
   document.getElementById('leave-request-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
 
+    const requestType = normalizeRequestType(fd.get('request_type'));
     const fromDateISO = parseVNDateToISO(fd.get('from_date_vn'));
     const toDateISO = parseVNDateToISO(fd.get('to_date_vn'));
+    const reason = String(fd.get('reason') || '').trim();
 
     if (!fromDateISO) {
       showToast('Ngày bắt đầu không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
@@ -623,31 +754,65 @@ export function renderLeavesPage(container, state, reloadApp) {
       showToast('Ngày kết thúc không hợp lệ. Vui lòng nhập đúng định dạng dd/mm/yyyy.', 'error');
       return;
     }
+    if (!reason) {
+      showToast('Vui lòng nhập lý do cụ thể.', 'error');
+      return;
+    }
 
     const fromTime = `${fd.get('from_hour')}:${fd.get('from_minute')}`;
     const toTime = `${fd.get('to_hour')}:${fd.get('to_minute')}`;
 
     try {
-      await leaveService.createRequest({
+      const created = await leaveService.createRequest({
         uid: currentUser.uid,
+        type: requestType,
         from_date: fromDateISO,
         from_time: fromTime,
         to_date: toDateISO,
         to_time: toTime,
-        reason: fd.get('reason'),
+        reason,
       });
+
+      // Đảm bảo trường type luôn được lưu vào cơ sở dữ liệu ngay cả khi leaveService.createRequest chưa khai báo trường này
+      let createdId =
+        typeof created === 'string' ? created : created?._docId || created?.id || '';
+      if (!createdId) {
+        const latestLeaves = await dbAdapter.getAll(LEAVES_COLLECTION);
+        const matched = latestLeaves
+          .filter(
+            (l) =>
+              l.uid === currentUser.uid &&
+              l.from_date === fromDateISO &&
+              l.to_date === toDateISO &&
+              String(l.reason || '').trim() === reason
+          )
+          .sort((a, b) =>
+            String(b.created_at || b.id || '').localeCompare(String(a.created_at || a.id || ''))
+          )[0];
+        createdId = matched?._docId || matched?.id || '';
+      }
+
+      if (createdId) {
+        await dbAdapter.updateById(
+          LEAVES_COLLECTION,
+          createdId,
+          { type: requestType },
+          'id'
+        );
+      }
 
       await notificationService.notifyLeaveSubmittedToAdmins({
         users,
         senderUser: currentUser,
+        requestType,
         fromDateVN: formatISOToVNDate(fromDateISO),
         fromTime,
         toDateVN: formatISOToVNDate(toDateISO),
         toTime,
-        reason: fd.get('reason'),
+        reason,
       });
 
-      showToast('Đã gửi đơn xin nghỉ phép!', 'success');
+      showToast(`Đã gửi đơn ${requestType}!`, 'success');
       await reloadApp();
     } catch (err) {
       showToast(err.message, 'error');

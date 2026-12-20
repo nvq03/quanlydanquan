@@ -12,7 +12,7 @@ export function renderSidebar(currentUser, activePage) {
     { id: 'dashboard', label: 'Trang chủ', icon: 'fa-chart-pie' },
     { id: 'tasks', label: 'Công việc', icon: 'fa-list-check' },
     { id: 'events', label: 'Nhiệm vụ / Sự kiện', icon: 'fa-calendar-days' },
-    { id: 'leaves', label: 'Nghỉ phép', icon: 'fa-plane-departure' },
+    { id: 'leaves', label: 'Đăng ký ra ngoài/ Phép', icon: 'fa-plane-departure' },
     { id: 'violations', label: 'Lỗi vi phạm', icon: 'fa-triangle-exclamation' },
     { id: 'profile', label: 'Thông tin cá nhân', icon: 'fa-id-card' },
   ];

@@ -18,8 +18,8 @@ const PAGE_TITLES = {
     subtitle: 'Lịch công tác, hội họp và huấn luyện định kỳ',
   },
   leaves: {
-    title: 'Quản lý Nghỉ phép',
-    subtitle: 'Đăng ký và phê duyệt thời gian nghỉ phép',
+    title: 'Quản lý Nghỉ phép / Đăng ký ra ngoài',
+    subtitle: 'Đăng ký và phê duyệt thời gian nghỉ phép hoặc ra ngoài',
   },
   violations: {
     title: 'Quản lý Lỗi vi phạm',
