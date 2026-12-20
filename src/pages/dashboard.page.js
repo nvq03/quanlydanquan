@@ -150,11 +150,16 @@ async function markTaskCompleted(task, state) {
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
 
+  if (task.start_notification_id) {
+    await notificationService.cancelScheduledNotification(task.start_notification_id);
+  }
+
   await dbAdapter.updateById(
     COLLECTIONS.TASKS,
     docId,
     {
       status: WORK_STATUS.DONE,
+      start_notification_id: '',
       completed_by: currentUser.uid,
       completed_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -163,6 +168,7 @@ async function markTaskCompleted(task, state) {
   );
 
   task.status = WORK_STATUS.DONE;
+  task.start_notification_id = '';
 
   const isAdmin = Number(currentUser?.admin) === 1;
   const uidsToSync = isAdmin
@@ -178,20 +184,44 @@ async function reopenTaskForRedo(task, state) {
   const currentUser = state.currentUser;
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
+  const isAdmin = Number(currentUser?.admin) === 1;
+  const users = state?.users || [];
+  const assignerName =
+    task.assigned_by_name ||
+    users.find((u) => u.uid === task.assigned_by)?.profile?.ho_ten ||
+    users.find((u) => u.uid === task.assigned_by)?.email ||
+    currentUser.profile?.ho_ten ||
+    currentUser.email;
+
+  if (task.start_notification_id) {
+    await notificationService.cancelScheduledNotification(task.start_notification_id);
+  }
+
+  let nextStartNotificationId = '';
+  if (isAdmin && task.assigned_date) {
+    const startPush = await notificationService.notifyTaskStartScheduled({
+      recipientUids: assigneeUids,
+      taskTitle: task.title || '',
+      assignerName,
+      startTime: task.assigned_date,
+    });
+    nextStartNotificationId = startPush?.notificationId || '';
+  }
 
   await dbAdapter.updateById(
     COLLECTIONS.TASKS,
     docId,
     {
       status: WORK_STATUS.IN_PROGRESS,
+      start_notification_id: nextStartNotificationId,
       updated_at: new Date().toISOString(),
     },
     'id'
   );
 
   task.status = WORK_STATUS.IN_PROGRESS;
+  task.start_notification_id = nextStartNotificationId;
 
-  const isAdmin = Number(currentUser?.admin) === 1;
   const uidsToSync = isAdmin
     ? assigneeUids
     : assigneeUids.filter((uid) => uid === currentUser.uid);
@@ -573,7 +603,7 @@ export function renderDashboardPage(container, state, navigate) {
   mountVNDateTimeControls(container);
 
   /**
-   * Modal hiển thị danh sách nhân sự Đang làm / Chờ giao nhiệm vụ / Nghỉ phép
+- Modal hiển thị danh sách nhân sự Đang làm / Chờ giao nhiệm vụ / Nghỉ phép
    */
   function openManpowerModal(initialTab = 'working') {
     let activeTab = ['working', 'waiting', 'leave'].includes(initialTab) ? initialTab : 'working';

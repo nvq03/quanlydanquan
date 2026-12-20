@@ -1,6 +1,7 @@
 /**
 - Trang Quản lý Công việc (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
 - - Tối ưu dung lượng Firebase Spark: Nén ảnh 800px (JPEG 0.6) + công cụ dọn ảnh công việc đã hoàn thành.
+- - Thông báo đẩy: Báo ngay khi giao việc + hẹn giờ tự động báo lúc công việc bắt đầu (và hủy/hẹn lại khi sửa, xóa, hoàn thành, làm lại).
 - - Admin: Tạo công việc (kèm 0/1/nhiều ảnh), chỉnh sửa công việc, yêu cầu "Làm lại" (gửi thông báo đẩy cho User), lọc & xóa công việc.
 - - User & Admin: Nhấn vào công việc để xem chi tiết đầy đủ kèm hình ảnh phóng to; nhấn "Hoàn thành" công việc.
  */
@@ -123,6 +124,15 @@ function formatAssigneesSummary(assigneeUids, users) {
   }
 
   return names.join(', ');
+}
+
+function resolveAssignerName(task, users, fallbackUser) {
+  if (task?.assigned_by_name) return task.assigned_by_name;
+  if (task?.assigned_by) {
+    const found = (users || []).find((u) => u.uid === task.assigned_by);
+    if (found) return found.profile?.ho_ten || found.email;
+  }
+  return fallbackUser?.profile?.ho_ten || fallbackUser?.email || 'Chỉ huy';
 }
 
 function compressTaskImage(file, maxDimension = TASK_IMAGE_MAX_DIM, quality = TASK_IMAGE_QUALITY) {
@@ -399,17 +409,22 @@ async function syncUserWorkStatusByUid(uid) {
 }
 
 /**
- * Xác nhận hoàn thành công việc (dùng được cho cả User được giao việc và Admin)
+- Xác nhận hoàn thành công việc (dùng được cho cả User được giao việc và Admin)
  */
 async function markTaskCompleted(task, currentUser) {
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
+
+  if (task.start_notification_id) {
+    await notificationService.cancelScheduledNotification(task.start_notification_id);
+  }
 
   await dbAdapter.updateById(
     COLLECTIONS.TASKS,
     docId,
     {
       status: WORK_STATUS.DONE,
+      start_notification_id: '',
       completed_by: currentUser.uid,
       completed_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -428,23 +443,40 @@ async function markTaskCompleted(task, currentUser) {
 }
 
 /**
- * Chuyển công việc về Đang xử lý (Làm lại)
+- Chuyển công việc về Đang xử lý (Làm lại)
  */
-async function reopenTaskForRedo(task, currentUser) {
+async function reopenTaskForRedo(task, currentUser, users = []) {
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
+  const isAdmin = Number(currentUser?.admin) === 1;
+  const assignerName = resolveAssignerName(task, users, currentUser);
+
+  if (task.start_notification_id) {
+    await notificationService.cancelScheduledNotification(task.start_notification_id);
+  }
+
+  let nextStartNotificationId = '';
+  if (isAdmin && task.assigned_date) {
+    const startPush = await notificationService.notifyTaskStartScheduled({
+      recipientUids: assigneeUids,
+      taskTitle: task.title || '',
+      assignerName,
+      startTime: task.assigned_date,
+    });
+    nextStartNotificationId = startPush?.notificationId || '';
+  }
 
   await dbAdapter.updateById(
     COLLECTIONS.TASKS,
     docId,
     {
       status: WORK_STATUS.IN_PROGRESS,
+      start_notification_id: nextStartNotificationId,
       updated_at: new Date().toISOString(),
     },
     'id'
   );
 
-  const isAdmin = Number(currentUser?.admin) === 1;
   const uidsToSync = isAdmin
     ? assigneeUids
     : assigneeUids.filter((uid) => uid === currentUser.uid);
@@ -501,6 +533,9 @@ export function renderTasksPage(container, state, reloadApp) {
         id: 'task-assigned-datetime',
         defaultToToday: true,
       })}
+                <p class="text-[11px] text-slate-400 mt-1">
+                  <i class="fa-regular fa-bell mr-1 text-emerald-600"></i>Nếu đặt ở tương lai, hệ thống tự hẹn giờ nhắc lại đúng lúc bắt đầu.
+                </p>
               </div>
 
               <div>
@@ -782,7 +817,7 @@ export function renderTasksPage(container, state, reloadApp) {
           targetTasks.map((t) =>
             dbAdapter.updateById(
               COLLECTIONS.TASKS,
-              t.id,
+              t._docId || t.id,
               {
                 images: [],
                 images_cleaned_at: new Date().toISOString(),
@@ -937,6 +972,7 @@ export function renderTasksPage(container, state, reloadApp) {
       const titleVal = String(fd.get('title') || '').trim();
       const descVal = String(fd.get('description') || '').trim();
       const imagesPayload = [...createImages];
+      const assignerName = currentUser.profile?.ho_ten || currentUser.email;
 
       try {
         const created = await taskService.createTask({
@@ -948,16 +984,36 @@ export function renderTasksPage(container, state, reloadApp) {
           assigned_date: startDateTime,
           deadline: '',
           assigned_by: currentUser.uid,
+          assigned_by_name: assignerName,
+          start_notification_id: '',
         });
 
-        let createdId = typeof created === 'string' ? created : created?.id;
+        let createdId = typeof created === 'string' ? created : (created?._docId || created?.id);
         if (!createdId) {
           const latestTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
           const matched = [...latestTasks]
             .reverse()
             .find((t) => t.uid === selectedUids[0] && String(t.title || '') === titleVal);
-          createdId = matched?.id;
+          createdId = matched?._docId || matched?.id;
         }
+
+        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
+
+        // 1. Thông báo ngay khi giao công việc mới
+        await notificationService.notifyJobAssigned({
+          recipientUids: selectedUids,
+          taskTitle: titleVal,
+          deadline: '',
+          assignerName,
+        });
+
+        // 2. Hẹn giờ thông báo thứ 2 đúng lúc thời gian công việc bắt đầu
+        const startPush = await notificationService.notifyTaskStartScheduled({
+          recipientUids: selectedUids,
+          taskTitle: titleVal,
+          assignerName,
+          startTime: startDateTime,
+        });
 
         if (createdId) {
           await dbAdapter.updateById(
@@ -969,21 +1025,24 @@ export function renderTasksPage(container, state, reloadApp) {
               images: imagesPayload,
               assigned_date: startDateTime,
               deadline: '',
+              assigned_by_name: assignerName,
+              start_notification_id: startPush?.notificationId || '',
             },
             'id'
           );
         }
 
-        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
+        if (startPush?.ok && !startPush?.skipped) {
+          showToast('Đã giao công việc và hẹn giờ thông báo lúc bắt đầu!', 'success');
+        } else if (startPush?.error) {
+          showToast(
+            `Đã giao công việc, nhưng chưa hẹn giờ thông báo bắt đầu: ${startPush.error}`,
+            'warning'
+          );
+        } else {
+          showToast('Đã giao công việc thành công!', 'success');
+        }
 
-        await notificationService.notifyJobAssigned({
-          recipientUids: selectedUids,
-          taskTitle: titleVal,
-          deadline: '',
-          assignerName: currentUser.profile?.ho_ten || currentUser.email,
-        });
-
-        showToast('Đã giao công việc thành công!', 'success');
         await reloadApp();
       } catch (err) {
         showToast(err.message, 'error');
@@ -1164,7 +1223,7 @@ export function renderTasksPage(container, state, reloadApp) {
 
     document.getElementById('detail-reopen-task-btn')?.addEventListener('click', async () => {
       try {
-        await reopenTaskForRedo(task, currentUser);
+        await reopenTaskForRedo(task, currentUser, users);
         showToast(
           isAdmin ? 'Đã yêu cầu làm lại công việc!' : 'Đã chuyển công việc về trạng thái Đang xử lý.',
           'info'
@@ -1406,10 +1465,29 @@ export function renderTasksPage(container, state, reloadApp) {
         return;
       }
 
+      const docId = task._docId || task.id;
+      const assignerName = resolveAssignerName(task, users, currentUser);
+
       try {
+        if (task.start_notification_id) {
+          await notificationService.cancelScheduledNotification(task.start_notification_id);
+        }
+
+        let nextStartNotificationId = '';
+        let startPush = null;
+        if (nextStatus !== WORK_STATUS.DONE) {
+          startPush = await notificationService.notifyTaskStartScheduled({
+            recipientUids: selectedUids,
+            taskTitle: title,
+            assignerName,
+            startTime: startDateTime,
+          });
+          nextStartNotificationId = startPush?.notificationId || '';
+        }
+
         await dbAdapter.updateById(
           COLLECTIONS.TASKS,
-          task.id,
+          docId,
           {
             title,
             uid: selectedUids[0],
@@ -1419,6 +1497,8 @@ export function renderTasksPage(container, state, reloadApp) {
             deadline: '',
             description,
             images: [...editImages],
+            assigned_by_name: assignerName,
+            start_notification_id: nextStartNotificationId,
             updated_at: new Date().toISOString(),
           },
           'id'
@@ -1433,11 +1513,19 @@ export function renderTasksPage(container, state, reloadApp) {
             recipientUids: addedUids,
             taskTitle: title,
             deadline: '',
-            assignerName: currentUser.profile?.ho_ten || currentUser.email,
+            assignerName,
           });
         }
 
-        showToast('Đã lưu thay đổi công việc!', 'success');
+        if (startPush?.error) {
+          showToast(
+            `Đã lưu thay đổi, nhưng chưa hẹn giờ thông báo bắt đầu: ${startPush.error}`,
+            'warning'
+          );
+        } else {
+          showToast('Đã lưu thay đổi công việc!', 'success');
+        }
+
         modal.close();
         await reloadApp();
       } catch (err) {
@@ -1509,8 +1597,8 @@ export function renderTasksPage(container, state, reloadApp) {
 
     if (filtered.length === 0) {
       listContainer.innerHTML = `<div class="py-12 text-center text-slate-400 text-sm"><i class="fa-regular fa-folder-open text-3xl mb-2 block"></i>${isSearching
-          ? 'Không tìm thấy công việc nào phù hợp với điều kiện lọc.'
-          : 'Chưa có công việc nào trong mục này.'
+        ? 'Không tìm thấy công việc nào phù hợp với điều kiện lọc.'
+        : 'Chưa có công việc nào trong mục này.'
         }</div>`;
       return;
     }
@@ -1657,7 +1745,7 @@ export function renderTasksPage(container, state, reloadApp) {
       const targetTask = tasks.find((t) => String(t.id) === String(reopenBtn.dataset.reopen));
       if (!targetTask) return;
       try {
-        await reopenTaskForRedo(targetTask, currentUser);
+        await reopenTaskForRedo(targetTask, currentUser, users);
         showToast(
           isAdmin ? 'Đã yêu cầu làm lại công việc!' : 'Đã chuyển công việc về trạng thái Đang xử lý.',
           'info'
@@ -1675,6 +1763,9 @@ export function renderTasksPage(container, state, reloadApp) {
       const targetTask = tasks.find((t) => String(t.id) === String(deleteBtn.dataset.delete));
       const affectedUids = targetTask ? getTaskAssigneeUids(targetTask) : [deleteBtn.dataset.uid];
       try {
+        if (targetTask?.start_notification_id) {
+          await notificationService.cancelScheduledNotification(targetTask.start_notification_id);
+        }
         await taskService.deleteTask(deleteBtn.dataset.delete, deleteBtn.dataset.uid);
         await Promise.all(affectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
         showToast('Đã xóa công việc.', 'info');

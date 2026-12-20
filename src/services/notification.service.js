@@ -1,5 +1,6 @@
 /**
- * Dịch vụ quản lý thông báo đẩy OneSignal (Web Push v16) cho User & Admin.
+- Dịch vụ quản lý thông báo đẩy OneSignal (Web Push v16) cho User & Admin.
+- Hỗ trợ gửi ngay, hẹn giờ theo giờ Việt Nam (send_after) và hủy thông báo hẹn giờ cũ.
  */
 import { APP_CONFIG } from '../config/app.config.js';
 
@@ -54,7 +55,22 @@ function formatEventTimeVN(rawTime) {
   return str.replace('T', ' ');
 }
 
-async function sendPush({ recipientUids, title, message }) {
+function parseVNDateTimeToDate(rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return null;
+
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (match) {
+    const [, y, m, d, hh, mm, ss = '00'] = match;
+    const date = new Date(`${y}-${m}-${d}T${hh}:${mm}:${ss}+07:00`);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+async function sendPush({ recipientUids, title, message, sendAfter }) {
   const uniqueUids = [...new Set((recipientUids || []).map(String).filter(Boolean))];
   if (uniqueUids.length === 0) {
     return { ok: false, error: 'Không có người nhận thông báo hợp lệ.' };
@@ -63,16 +79,21 @@ async function sendPush({ recipientUids, title, message }) {
     return { ok: false, error: 'Chưa cấu hình PUSH_API_URL trong app.config.js.' };
   }
 
+  const payload = {
+    recipientUids: uniqueUids,
+    title,
+    message,
+    url: window.location.origin,
+  };
+  if (sendAfter) {
+    payload.sendAfter = sendAfter;
+  }
+
   try {
     const res = await fetch(APP_CONFIG.PUSH_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipientUids: uniqueUids,
-        title,
-        message,
-        url: window.location.origin,
-      }),
+      body: JSON.stringify(payload),
     });
 
     let data = null;
@@ -86,7 +107,27 @@ async function sendPush({ recipientUids, title, message }) {
       return { ok: false, error: String(errMsg) };
     }
 
-    return { ok: true, data };
+    const notificationId =
+      data?.id || data?.notificationId || data?.result?.id || data?.data?.id || '';
+
+    if (sendAfter && !data?.scheduled) {
+      return {
+        ok: false,
+        notificationId,
+        error: 'API /api/send-push chưa cập nhật hỗ trợ hẹn giờ (sendAfter).',
+      };
+    }
+
+    if (!notificationId && Array.isArray(data?.errors) && data.errors.length > 0) {
+      return {
+        ok: false,
+        notificationId: '',
+        error: String(data.errors[0]),
+        data,
+      };
+    }
+
+    return { ok: true, notificationId, data };
   } catch (err) {
     console.warn('Không thể gửi thông báo đẩy:', err);
     return { ok: false, error: err?.message || 'Lỗi kết nối máy chủ thông báo.' };
@@ -212,7 +253,7 @@ export const notificationService = {
     });
   },
 
-  // 1. Thông báo cho User khi được giao công việc mới
+  // 1. Thông báo ngay cho User khi được giao công việc mới
   async notifyJobAssigned({ recipientUids, taskTitle, deadline, assignerName }) {
     const deadlineText = deadline ? ` • Hạn: ${deadline.replace('T', ' ')}` : '';
     return sendPush({
@@ -222,7 +263,70 @@ export const notificationService = {
     });
   },
 
-  // 2. Thông báo cho User khi Admin nhấn "Làm lại" công việc
+  // 2. Hẹn giờ thông báo đúng thời điểm bắt đầu công việc
+  async notifyTaskStartScheduled({ recipientUids, taskTitle, assignerName, startTime }) {
+    const startDate = parseVNDateTimeToDate(startTime);
+    if (!startDate) {
+      return {
+        ok: false,
+        skipped: true,
+        notificationId: '',
+        error: 'Thời gian bắt đầu không hợp lệ để hẹn giờ thông báo.',
+      };
+    }
+
+    const diffMs = startDate.getTime() - Date.now();
+    // Nếu giờ bắt đầu đã qua hoặc đang ở hiện tại thì không hẹn trùng với thông báo giao việc mới
+    if (diffMs <= 5000) {
+      return { ok: true, skipped: true, notificationId: '' };
+    }
+
+    // OneSignal chỉ chấp nhận hẹn giờ trước tối đa 30 ngày
+    const MAX_SCHEDULE_MS = 30 * 24 * 60 * 60 * 1000;
+    if (diffMs > MAX_SCHEDULE_MS) {
+      return {
+        ok: false,
+        skipped: true,
+        notificationId: '',
+        error: 'Thời gian bắt đầu xa hơn 30 ngày nên OneSignal chưa hỗ trợ hẹn giờ tự động.',
+      };
+    }
+
+    return sendPush({
+      recipientUids,
+      title: 'Đến giờ bắt đầu công việc',
+      message: `Công việc "${taskTitle}" của ${assignerName || 'Chỉ huy'} đã bắt đầu hãy đi làm ngay.`,
+      sendAfter: startDate.toISOString(),
+    });
+  },
+
+  // Hủy thông báo hẹn giờ cũ (khi sửa / xóa / hoàn thành sớm)
+  async cancelScheduledNotification(notificationId) {
+    const id = String(notificationId || '').trim();
+    if (!id || !APP_CONFIG.PUSH_API_URL) {
+      return { ok: true, skipped: true };
+    }
+
+    try {
+      const res = await fetch(APP_CONFIG.PUSH_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cancel',
+          notificationId: id,
+        }),
+      });
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      console.warn('Không thể hủy thông báo hẹn giờ cũ:', err);
+      return { ok: false, error: err?.message || 'Lỗi kết nối khi hủy thông báo hẹn giờ.' };
+    }
+  },
+
+  // 3. Thông báo cho User khi Admin nhấn "Làm lại" công việc
   async notifyTaskRedo({ recipientUids, taskTitle, reviewerName }) {
     return sendPush({
       recipientUids,
@@ -231,7 +335,7 @@ export const notificationService = {
     });
   },
 
-  // 3. Thông báo cho Admin khi có đơn xin nghỉ phép mới cần duyệt
+  // 4. Thông báo cho Admin khi có đơn xin nghỉ phép mới cần duyệt
   async notifyLeaveSubmittedToAdmins({ users, senderUser, fromDateVN, fromTime, toDateVN, toTime, reason }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== senderUser.uid);
     const senderName = senderUser.profile?.ho_ten || senderUser.email;
@@ -242,7 +346,7 @@ export const notificationService = {
     });
   },
 
-  // 4. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
+  // 5. Thông báo cho User khi đơn nghỉ phép được phê duyệt / từ chối
   async notifyLeaveReviewedToUser({ recipientUid, approved, reviewerName }) {
     return sendPush({
       recipientUids: [recipientUid],
@@ -253,7 +357,7 @@ export const notificationService = {
     });
   },
 
-  // 5. Thông báo đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
+  // 6. Thông báo đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
   async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location }) {
     const unitUids = getAllUnitUids(users);
     const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
@@ -270,7 +374,7 @@ export const notificationService = {
     });
   },
 
-  // 6. Thông báo đến TẤT CẢ người dùng khi chỉnh sửa Nhiệm vụ / Sự kiện
+  // 7. Thông báo đến TẤT CẢ người dùng khi chỉnh sửa Nhiệm vụ / Sự kiện
   async notifyEventUpdated({ users, participantUids, eventTitle, eventType, startTime, location }) {
     const unitUids = getAllUnitUids(users);
     const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
@@ -287,7 +391,7 @@ export const notificationService = {
     });
   },
 
-  // 7. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
+  // 8. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
   async notifyViolationToAdmins({ users, violatorName, severity, content, dateVN, recorderUid }) {
     const adminUids = getAdminUids(users).filter((uid) => uid !== recorderUid);
     return sendPush({
