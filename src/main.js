@@ -1,5 +1,7 @@
 /**
 - Entry Point của ứng dụng - Điều phối trạng thái, xác thực, chuyển trang & đồng bộ dữ liệu thời gian thực.
+- - Tự động đăng xuất và xóa cache ngay lập tức khi tài khoản bị Admin xóa hoặc khóa duyệt.
+- - Chỉ tài khoản Admin (admin = 1) mới truy cập được mục Đăng ký ra ngoài / Nghỉ phép.
  */
 import { APP_CONFIG } from './config/app.config.js';
 import { COLLECTIONS } from './models/schema.js';
@@ -27,6 +29,7 @@ import { renderUsersPage } from './pages/users.page.js';
 import { showToast } from './utils/toast.util.js';
 
 const appRoot = document.getElementById('app');
+const USERS_COLLECTION = COLLECTIONS.USERS || 'users';
 const CACHE_PREFIX = 'qldq_state_cache_v1_';
 
 const state = {
@@ -43,6 +46,41 @@ let realtimeUnsubs = [];
 let realtimeSyncTimer = null;
 let isSyncingRealtime = false;
 let pendingRenderAfterEdit = false;
+let isForcingLogout = false;
+
+function isAdminUser(user) {
+  return Number(user?.admin) === 1;
+}
+
+function isDeletedUserRecord(record) {
+  if (!record) return true;
+  return (
+    record.deleted === true ||
+    Number(record.deleted) === 1 ||
+    record.is_deleted === true ||
+    Number(record.is_deleted) === 1 ||
+    record.disabled === true ||
+    record.active === 0 ||
+    record.active === false ||
+    record.status === 'deleted'
+  );
+}
+
+function isBlockedApprovalRecord(record) {
+  if (!record) return false;
+  return (
+    record.status === 'pending' ||
+    record.status === 'rejected' ||
+    record.approved === 0 ||
+    record.approved === false
+  );
+}
+
+function isPermissionDeniedError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return code.includes('permission-denied') || msg.includes('insufficient permissions');
+}
 
 function readCachedState(uid) {
   if (!uid) return null;
@@ -96,10 +134,6 @@ function refreshPushButton(isOn) {
 
 notificationService.onSubscriptionChange(refreshPushButton);
 
-/**
- * Kiểm tra xem người dùng có đang nhập liệu hoặc đang mở hộp thoại chi tiết hay không
- * để tránh làm mất chữ đang gõ khi dữ liệu nền tự cập nhật.
- */
 function isUserBusyEditing() {
   const modalRoot = document.getElementById('modal-root');
   if (modalRoot && modalRoot.innerHTML.trim() !== '') {
@@ -128,7 +162,6 @@ function applyRealtimeUpdateSafely() {
   renderShell();
 }
 
-// Khi người dùng gõ xong khỏi ô nhập liệu hoặc đóng hộp thoại, tự vẽ lại giao diện mới nhất
 document.addEventListener('focusout', () => {
   if (!pendingRenderAfterEdit) return;
   setTimeout(() => {
@@ -161,18 +194,40 @@ function stopRealtimeSync() {
   realtimeUnsubs = [];
 }
 
+async function forceLogoutDeletedUser(uid, message) {
+  if (isForcingLogout) return;
+  isForcingLogout = true;
+  try {
+    stopRealtimeSync();
+    if (uid) {
+      localStorage.removeItem(`${CACHE_PREFIX}${uid}`);
+    }
+    pendingRenderAfterEdit = false;
+    state.currentUser = null;
+    state.activePage = 'dashboard';
+    notificationService.logout();
+    try {
+      await authService.logout();
+    } catch (_) { }
+    showToast(message || 'Tài khoản này đã bị xóa khỏi hệ thống.', 'error');
+    renderAuthPage(appRoot, bootstrap);
+  } finally {
+    isForcingLogout = false;
+  }
+}
+
 async function syncRealtimeNow(uid) {
   if (!uid || !state.currentUser || isSyncingRealtime) return;
   isSyncingRealtime = true;
   try {
-    const ok = await loadAllData(uid, { fallbackUser: state.currentUser });
-    if (!ok) {
-      stopRealtimeSync();
-      renderAuthPage(appRoot, bootstrap);
-      return;
-    }
+    const ok = await loadAllData(uid);
+    if (!ok) return;
     applyRealtimeUpdateSafely();
   } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa hoặc không có quyền truy cập.');
+      return;
+    }
     console.warn('Lỗi làm mới dữ liệu thời gian thực:', err);
   } finally {
     isSyncingRealtime = false;
@@ -191,7 +246,7 @@ function startRealtimeSync(uid) {
   if (!uid) return;
 
   const watchedCollections = [
-    COLLECTIONS.USERS || 'users',
+    USERS_COLLECTION,
     COLLECTIONS.PROFILES || 'profiles',
     COLLECTIONS.TASKS || 'tasks',
     COLLECTIONS.EVENTS || 'events',
@@ -201,14 +256,12 @@ function startRealtimeSync(uid) {
 
   realtimeUnsubs = watchedCollections.map((colName) =>
     dbAdapter.subscribeAll(colName, (_docs, meta) => {
-      // Bỏ qua lần phát đầu tiên (đã tải ở bootstrap) và thay đổi cục bộ chưa ghi xong
       if (meta?.isInitial || meta?.hasPendingWrites) return;
       scheduleRealtimeSync(uid);
     })
   );
 }
 
-// Khi mở khóa điện thoại hoặc quay lại tab trình duyệt, tự động đồng bộ ngay dữ liệu mới nhất
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.currentUser?.uid) {
     scheduleRealtimeSync(state.currentUser.uid);
@@ -221,7 +274,28 @@ window.addEventListener('online', () => {
   }
 });
 
-async function loadAllData(uid, { fallbackUser = null } = {}) {
+async function loadAllData(uid) {
+  let directUser = null;
+  try {
+    directUser = await dbAdapter.getById(USERS_COLLECTION, uid, 'uid');
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa hoặc không có quyền truy cập.');
+      return false;
+    }
+    throw err;
+  }
+
+  if (isDeletedUserRecord(directUser)) {
+    await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa khỏi hệ thống.');
+    return false;
+  }
+
+  if (isBlockedApprovalRecord(directUser)) {
+    await forceLogoutDeletedUser(uid, 'Tài khoản đang chờ Admin duyệt hoặc đã bị khóa.');
+    return false;
+  }
+
   const [users, tasks, events, leaves, violations] = await Promise.all([
     userService.getAllUsersWithProfiles(),
     taskService.getAll(),
@@ -230,13 +304,14 @@ async function loadAllData(uid, { fallbackUser = null } = {}) {
     violationService.getAll(),
   ]);
 
-  let currentUser = users.find((u) => u.uid === uid) || fallbackUser;
-  if (!currentUser) {
-    currentUser = await userService.getFullUser(uid);
+  const currentUser = users.find((u) => u.uid === uid || u._docId === uid) || null;
+  if (!currentUser || isDeletedUserRecord(currentUser)) {
+    await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa khỏi hệ thống.');
+    return false;
   }
 
-  if (!currentUser) {
-    await authService.logout();
+  if (isBlockedApprovalRecord(currentUser)) {
+    await forceLogoutDeletedUser(uid, 'Tài khoản đang chờ Admin duyệt hoặc đã bị khóa.');
     return false;
   }
 
@@ -260,6 +335,13 @@ async function loadAllData(uid, { fallbackUser = null } = {}) {
 }
 
 function navigate(pageId) {
+  if (pageId === 'leaves' && !isAdminUser(state.currentUser)) {
+    showToast('Chỉ tài khoản Admin mới có quyền truy cập mục Đăng ký ra ngoài / Nghỉ phép.', 'error');
+    state.activePage = 'dashboard';
+    pendingRenderAfterEdit = false;
+    renderShell();
+    return;
+  }
   state.activePage = pageId;
   pendingRenderAfterEdit = false;
   renderShell();
@@ -270,7 +352,8 @@ function renderActivePage() {
   if (!pageContainer) return;
 
   const reloadApp = async () => {
-    await loadAllData(state.currentUser.uid, { fallbackUser: state.currentUser });
+    const ok = await loadAllData(state.currentUser.uid);
+    if (!ok) return;
     renderShell();
   };
 
@@ -282,6 +365,11 @@ function renderActivePage() {
       renderEventsPage(pageContainer, state, reloadApp);
       break;
     case 'leaves':
+      if (!isAdminUser(state.currentUser)) {
+        state.activePage = 'dashboard';
+        renderDashboardPage(pageContainer, state, navigate);
+        break;
+      }
       renderLeavesPage(pageContainer, state, reloadApp);
       break;
     case 'violations':
@@ -359,7 +447,11 @@ function bindShellEvents() {
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    const oldUid = state.currentUser?.uid;
     stopRealtimeSync();
+    if (oldUid) {
+      localStorage.removeItem(`${CACHE_PREFIX}${oldUid}`);
+    }
     notificationService.logout();
     await authService.logout();
     state.currentUser = null;
@@ -370,6 +462,10 @@ function bindShellEvents() {
 }
 
 function renderShell({ skipPageContent = false } = {}) {
+  if (state.activePage === 'leaves' && !isAdminUser(state.currentUser)) {
+    state.activePage = 'dashboard';
+  }
+
   appRoot.innerHTML = `
     <div class="min-h-screen flex bg-slate-50">
       ${renderSidebar(state.currentUser, state.activePage)}
@@ -418,23 +514,45 @@ async function bootstrap() {
       renderShell();
       startRealtimeSync(uid);
 
-      loadAllData(uid, { fallbackUser: cached.currentUser })
+      loadAllData(uid)
         .then((ok) => {
-          if (!ok) {
-            stopRealtimeSync();
-            renderAuthPage(appRoot, bootstrap);
-            return;
-          }
+          if (!ok) return;
           applyRealtimeUpdateSafely();
         })
-        .catch((err) => console.warn('Làm mới dữ liệu nền:', err));
+        .catch(async (err) => {
+          if (isPermissionDeniedError(err)) {
+            await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa hoặc không có quyền truy cập.');
+            return;
+          }
+          console.warn('Làm mới dữ liệu nền:', err);
+        });
+      return;
+    }
+
+    let directUser = null;
+    try {
+      directUser = await dbAdapter.getById(USERS_COLLECTION, uid, 'uid');
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa hoặc không có quyền truy cập.');
+        return;
+      }
+      throw err;
+    }
+
+    if (isDeletedUserRecord(directUser)) {
+      await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa khỏi hệ thống.');
+      return;
+    }
+
+    if (isBlockedApprovalRecord(directUser)) {
+      await forceLogoutDeletedUser(uid, 'Tài khoản đang chờ Admin duyệt hoặc đã bị khóa.');
       return;
     }
 
     const firstUser = await userService.getFullUser(uid);
-    if (!firstUser) {
-      await authService.logout();
-      renderAuthPage(appRoot, bootstrap);
+    if (!firstUser || isDeletedUserRecord(firstUser)) {
+      await forceLogoutDeletedUser(uid, 'Tài khoản này đã bị xóa khỏi hệ thống.');
       return;
     }
 
@@ -442,11 +560,8 @@ async function bootstrap() {
     notificationService.init(uid);
     renderShell({ skipPageContent: true });
 
-    const ok = await loadAllData(uid, { fallbackUser: firstUser });
-    if (!ok) {
-      renderAuthPage(appRoot, bootstrap);
-      return;
-    }
+    const ok = await loadAllData(uid);
+    if (!ok) return;
 
     startRealtimeSync(uid);
     applyRealtimeUpdateSafely();

@@ -9,6 +9,11 @@ let currentOptedIn = false;
 let initErrorMessage = '';
 const listeners = new Set();
 
+const RESTRICTED_LEAVE_APPROVER_ROLES = new Set([
+  'tiểu đội trưởng',
+  'chiến sĩ dân quân',
+]);
+
 function notifyListeners() {
   listeners.forEach((cb) => {
     try {
@@ -34,11 +39,19 @@ function getAllUnitUids(users = []) {
   return [...new Set((users || []).map(extractUserUid).filter(Boolean))];
 }
 
-function getAdminUids(users = []) {
+function getLeaveApproverAdminUids(users = []) {
   return [
     ...new Set(
       (users || [])
-        .filter((u) => Number(u.admin) === 1)
+        .filter((u) => {
+          if (Number(u.admin) !== 1) return false;
+          const role = String(u?.profile?.chuc_vu || u?.chuc_vu || '')
+            .normalize('NFC')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+          return !RESTRICTED_LEAVE_APPROVER_ROLES.has(role);
+        })
         .map(extractUserUid)
         .filter(Boolean)
     ),
@@ -70,7 +83,26 @@ function parseVNDateTimeToDate(rawVal) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-async function sendPush({ recipientUids, title, message, sendAfter }) {
+function sanitizePushUrl(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str || /\s/.test(str)) return '';
+
+  let candidate = str;
+  if (!/^https?:\/\//i.test(candidate)) {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) return '';
+    candidate = `https://${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+async function sendPush({ recipientUids, title, message, sendAfter, url }) {
   const uniqueUids = [...new Set((recipientUids || []).map(String).filter(Boolean))];
   if (uniqueUids.length === 0) {
     return { ok: false, error: 'Không có người nhận thông báo hợp lệ.' };
@@ -79,11 +111,12 @@ async function sendPush({ recipientUids, title, message, sendAfter }) {
     return { ok: false, error: 'Chưa cấu hình PUSH_API_URL trong app.config.js.' };
   }
 
+  const targetUrl = sanitizePushUrl(url) || window.location.origin;
   const payload = {
     recipientUids: uniqueUids,
     title,
     message,
-    url: window.location.origin,
+    url: targetUrl,
   };
   if (sendAfter) {
     payload.sendAfter = sendAfter;
@@ -276,12 +309,10 @@ export const notificationService = {
     }
 
     const diffMs = startDate.getTime() - Date.now();
-    // Nếu giờ bắt đầu đã qua hoặc đang ở hiện tại thì không hẹn trùng với thông báo giao việc mới
     if (diffMs <= 5000) {
       return { ok: true, skipped: true, notificationId: '' };
     }
 
-    // OneSignal chỉ chấp nhận hẹn giờ trước tối đa 30 ngày
     const MAX_SCHEDULE_MS = 30 * 24 * 60 * 60 * 1000;
     if (diffMs > MAX_SCHEDULE_MS) {
       return {
@@ -335,7 +366,7 @@ export const notificationService = {
     });
   },
 
-  // 4. Thông báo cho Admin khi có đơn nghỉ phép / đăng ký ra ngoài mới cần duyệt
+  // 4. Thông báo cho Admin có quyền duyệt khi có đơn nghỉ phép / đăng ký ra ngoài mới
   async notifyLeaveSubmittedToAdmins({
     users,
     senderUser,
@@ -346,7 +377,7 @@ export const notificationService = {
     toTime,
     reason,
   }) {
-    const adminUids = getAdminUids(users).filter((uid) => uid !== senderUser.uid);
+    const adminUids = getLeaveApproverAdminUids(users).filter((uid) => uid !== senderUser.uid);
     const senderName = senderUser.profile?.ho_ten || senderUser.email;
     const strType = String(requestType || '').trim().toLowerCase();
     const isOut = strType === 'ra_ngoai' || strType.includes('ra ngoài');
@@ -375,8 +406,8 @@ export const notificationService = {
     });
   },
 
-  // 6. Thông báo đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
-  async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location }) {
+  // 6. Thông báo ngay đến TẤT CẢ người dùng khi có Nhiệm vụ / Sự kiện mới
+  async notifyEventCreated({ users, participantUids, eventTitle, eventType, startTime, location, link }) {
     const unitUids = getAllUnitUids(users);
     const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
     const recipients = [...new Set([...unitUids, ...extraUids])];
@@ -384,16 +415,65 @@ export const notificationService = {
     const formattedTime = formatEventTimeVN(startTime);
     const timeText = formattedTime ? ` (${formattedTime})` : '';
     const locText = location ? ` • Địa điểm: ${location}` : '';
+    const safeLink = sanitizePushUrl(link);
+    const linkText = safeLink ? ` • Liên kết: ${safeLink}` : '';
 
     return sendPush({
       recipientUids: recipients,
       title: `${eventType || 'Nhiệm vụ / Sự kiện'} mới`,
-      message: `${eventTitle}${timeText}${locText}`,
+      message: `${eventTitle}${timeText}${locText}${linkText}`,
+      url: safeLink || undefined,
     });
   },
 
-  // 7. Thông báo đến TẤT CẢ người dùng khi chỉnh sửa Nhiệm vụ / Sự kiện
-  async notifyEventUpdated({ users, participantUids, eventTitle, eventType, startTime, location }) {
+  // 7. Hẹn giờ thông báo thứ 2 đến TẤT CẢ người dùng khi Nhiệm vụ / Sự kiện bắt đầu
+  async notifyEventStartScheduled({ users, participantUids, eventTitle, eventType, startTime, location, link }) {
+    const startDate = parseVNDateTimeToDate(startTime);
+    if (!startDate) {
+      return {
+        ok: false,
+        skipped: true,
+        notificationId: '',
+        error: 'Thời gian bắt đầu không hợp lệ để hẹn giờ thông báo.',
+      };
+    }
+
+    const diffMs = startDate.getTime() - Date.now();
+    // Nếu giờ bắt đầu đã qua hoặc đang ở hiện tại thì không hẹn trùng thông báo vừa gửi
+    if (diffMs <= 5000) {
+      return { ok: true, skipped: true, notificationId: '' };
+    }
+
+    // OneSignal thường chỉ chấp nhận hẹn giờ trước tối đa khoảng 30 ngày
+    const MAX_SCHEDULE_MS = 30 * 24 * 60 * 60 * 1000;
+    if (diffMs > MAX_SCHEDULE_MS) {
+      return {
+        ok: false,
+        skipped: true,
+        notificationId: '',
+        error: 'Thời gian bắt đầu xa hơn 30 ngày nên OneSignal chưa hỗ trợ hẹn giờ tự động.',
+      };
+    }
+
+    const unitUids = getAllUnitUids(users);
+    const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
+    const recipients = [...new Set([...unitUids, ...extraUids])];
+    const typeLabel = eventType || 'Nhiệm vụ / Sự kiện';
+    const locText = location ? ` • Địa điểm: ${location}` : '';
+    const safeLink = sanitizePushUrl(link);
+    const linkText = safeLink ? ` • Liên kết: ${safeLink}` : '';
+
+    return sendPush({
+      recipientUids: recipients,
+      title: `${typeLabel} đã bắt đầu`,
+      message: `${typeLabel} "${eventTitle}" đã bắt đầu${locText}${linkText}`,
+      sendAfter: startDate.toISOString(),
+      url: safeLink || undefined,
+    });
+  },
+
+  // 8. Thông báo ngay đến TẤT CẢ người dùng khi chỉnh sửa Nhiệm vụ / Sự kiện
+  async notifyEventUpdated({ users, participantUids, eventTitle, eventType, startTime, location, link }) {
     const unitUids = getAllUnitUids(users);
     const extraUids = Array.isArray(participantUids) ? participantUids.map(String).filter(Boolean) : [];
     const recipients = [...new Set([...unitUids, ...extraUids])];
@@ -401,17 +481,20 @@ export const notificationService = {
     const formattedTime = formatEventTimeVN(startTime);
     const timeText = formattedTime ? ` (${formattedTime})` : '';
     const locText = location ? ` • Địa điểm: ${location}` : '';
+    const safeLink = sanitizePushUrl(link);
+    const linkText = safeLink ? ` • Liên kết: ${safeLink}` : '';
 
     return sendPush({
       recipientUids: recipients,
       title: `Cập nhật ${eventType || 'Nhiệm vụ / Sự kiện'}`,
-      message: `${eventTitle}${timeText}${locText}`,
+      message: `${eventTitle}${timeText}${locText}${linkText}`,
+      url: safeLink || undefined,
     });
   },
 
-  // 8. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
+  // 9. Thông báo cho Admin khi có Lỗi vi phạm mới được ghi nhận
   async notifyViolationToAdmins({ users, violatorName, severity, content, dateVN, recorderUid }) {
-    const adminUids = getAdminUids(users).filter((uid) => uid !== recorderUid);
+    const adminUids = getLeaveApproverAdminUids(users).filter((uid) => uid !== recorderUid);
     return sendPush({
       recipientUids: adminUids,
       title: `Ghi nhận lỗi vi phạm (${severity})`,

@@ -1,11 +1,47 @@
 /**
 - Trang Đăng nhập & Đăng ký.
+- - Chức vụ mặc định "Chiến sĩ dân quân" (User không tự sửa khi đăng ký).
+- - Tự động chặn đăng nhập nếu tài khoản đã bị Admin xóa hoặc khóa duyệt khỏi bảng users.
  */
 import { APP_CONFIG } from '../config/app.config.js';
+import { COLLECTIONS } from '../models/schema.js';
 import { authService } from '../services/auth.service.js';
+import { dbAdapter } from '../services/storage.adapter.js';
 import { showToast } from '../utils/toast.util.js';
 
+const USERS_COLLECTION = COLLECTIONS.USERS || 'users';
+const CACHE_PREFIX = 'qldq_state_cache_v1_';
 const DEFAULT_ROLE = 'Chiến sĩ dân quân';
+
+function isDeletedUserRecord(record) {
+  if (!record) return true;
+  return (
+    record.deleted === true ||
+    Number(record.deleted) === 1 ||
+    record.is_deleted === true ||
+    Number(record.is_deleted) === 1 ||
+    record.disabled === true ||
+    record.active === 0 ||
+    record.active === false ||
+    record.status === 'deleted'
+  );
+}
+
+function isBlockedApprovalRecord(record) {
+  if (!record) return false;
+  return (
+    record.status === 'pending' ||
+    record.status === 'rejected' ||
+    record.approved === 0 ||
+    record.approved === false
+  );
+}
+
+function isPermissionDeniedError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return code.includes('permission-denied') || msg.includes('insufficient permissions');
+}
 
 export function renderAuthPage(container, onAuthSuccess) {
   let mode = 'login'; // 'login' | 'register'
@@ -133,6 +169,37 @@ export function renderAuthPage(container, onAuthSuccess) {
         const fd = new FormData(form);
         if (mode === 'login') {
           await authService.login(fd.get('email'), fd.get('password'));
+
+          const uid = await authService.getCurrentSessionUid();
+          if (!uid) {
+            await authService.logout().catch(() => { });
+            throw new Error('Không xác định được phiên đăng nhập.');
+          }
+
+          let userRecord = null;
+          try {
+            userRecord = await dbAdapter.getById(USERS_COLLECTION, uid, 'uid');
+          } catch (checkErr) {
+            if (isPermissionDeniedError(checkErr)) {
+              await authService.logout().catch(() => { });
+              localStorage.removeItem(`${CACHE_PREFIX}${uid}`);
+              throw new Error('Tài khoản này đã bị xóa hoặc không có quyền truy cập hệ thống.');
+            }
+            throw checkErr;
+          }
+
+          if (isDeletedUserRecord(userRecord)) {
+            await authService.logout().catch(() => { });
+            localStorage.removeItem(`${CACHE_PREFIX}${uid}`);
+            throw new Error('Tài khoản này đã bị xóa khỏi hệ thống và không thể đăng nhập.');
+          }
+
+          if (isBlockedApprovalRecord(userRecord)) {
+            await authService.logout().catch(() => { });
+            localStorage.removeItem(`${CACHE_PREFIX}${uid}`);
+            throw new Error('Tài khoản đang chờ Admin duyệt hoặc đã bị khóa.');
+          }
+
           showToast('Đăng nhập thành công!', 'success');
           await onAuthSuccess();
         } else {

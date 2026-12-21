@@ -1,6 +1,6 @@
 /**
-- Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu, avatar).
-- Chức vụ mặc định "Chiến sĩ dân quân"; User không được tự sửa, chỉ Admin mới có quyền thay đổi.
+- Trang Thông tin cá nhân (bảng `profiles`: uid, ho_ten, dia_chi, ngay_nhap_ngu, sdt, ngay_sinh, trinh_do, chuc_vu, don_vi, avatar).
+- Chức vụ mặc định "Chiến sĩ dân quân"; Chức vụ và Đơn vị (Tiểu đội) đều khóa với User, chỉ Admin mới có quyền thay đổi.
  */
 import { COLLECTIONS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
@@ -82,12 +82,14 @@ export function renderProfilePage(container, state, reloadApp) {
   const p = currentUser.profile || {};
   const isAdmin = Number(currentUser.admin) === 1;
   const currentRole = String(p.chuc_vu || '').trim() || DEFAULT_ROLE;
+  const currentUnit = String(p.don_vi || currentUser.don_vi || '').trim();
   let currentAvatar = p.avatar || currentUser.avatar || '';
 
   async function saveAvatarToCloud(nextAvatar) {
     await userService.updateProfile(currentUser.uid, {
       ho_ten: p.ho_ten || '',
       chuc_vu: currentRole,
+      don_vi: currentUnit,
       sdt: p.sdt || '',
       ngay_sinh: p.ngay_sinh || '',
       ngay_nhap_ngu: p.ngay_nhap_ngu || '',
@@ -136,6 +138,9 @@ export function renderProfilePage(container, state, reloadApp) {
         <div class="text-center sm:text-left flex-1 min-w-0">
           <h3 class="text-xl font-bold text-slate-900">${escapeHtml(p.ho_ten || 'Chưa cập nhật họ tên')}</h3>
           <p class="text-sm text-slate-500 break-all">${escapeHtml(currentUser.email)}</p>
+          <p class="text-xs font-semibold text-emerald-700 mt-1">
+            ${escapeHtml(currentRole)}${currentUnit ? ` • ${escapeHtml(currentUnit)}` : ''}
+          </p>
           <div class="flex flex-wrap justify-center sm:justify-start items-center gap-2 mt-3">
             ${renderLeaveFlagBadge(currentUser.nghi_phep)}
             ${renderWorkStatusBadge(currentUser.cong_viec)}
@@ -166,10 +171,11 @@ export function renderProfilePage(container, state, reloadApp) {
           <i class="fa-solid fa-id-card text-emerald-600"></i> Chỉnh sửa hồ sơ cá nhân
         </h4>
         <form id="profile-form" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
+          <div class="md:col-span-2">
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Họ và tên *</label>
             <input name="ho_ten" type="text" required value="${escapeHtml(p.ho_ten)}" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
           </div>
+
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">
               Chức vụ ${isAdmin ? '' : '<span class="font-normal text-slate-400">(Chỉ Admin được thay đổi)</span>'}
@@ -206,6 +212,45 @@ export function renderProfilePage(container, state, reloadApp) {
             `
     }
           </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1.5">
+              Đơn vị (Tiểu đội) ${isAdmin ? '' : '<span class="font-normal text-slate-400">(Chỉ Admin được thay đổi)</span>'}
+            </label>
+            ${isAdmin
+      ? `
+              <input
+                name="don_vi"
+                type="text"
+                list="profile-unit-suggestions"
+                value="${escapeHtml(currentUnit)}"
+                placeholder="VD: Tiểu đội 1, Tiểu đội 2..."
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none"
+              />
+              <datalist id="profile-unit-suggestions">
+                <option value="Tiểu đội 1"></option>
+                <option value="Tiểu đội 2"></option>
+                <option value="Tiểu đội 3"></option>
+                <option value="Tiểu đội 4"></option>
+                <option value="Tiểu đội cơ động"></option>
+                <option value="Ban Chỉ huy"></option>
+              </datalist>
+            `
+      : `
+              <div class="relative">
+                <input
+                  type="text"
+                  value="${escapeHtml(currentUnit || 'Chưa phân đơn vị')}"
+                  readonly
+                  disabled
+                  class="w-full pl-3.5 pr-8 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed outline-none"
+                />
+                <i class="fa-solid fa-lock text-xs text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              </div>
+            `
+    }
+          </div>
+
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1.5">Số điện thoại</label>
             <input name="sdt" type="tel" value="${escapeHtml(p.sdt)}" placeholder="0905..." class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none" />
@@ -300,11 +345,15 @@ export function renderProfilePage(container, state, reloadApp) {
     const nextRole = isAdmin
       ? String(fd.get('chuc_vu') || '').trim() || currentRole
       : currentRole;
+    const nextUnit = isAdmin
+      ? String(fd.get('don_vi') || '').trim()
+      : currentUnit;
 
     try {
       await userService.updateProfile(currentUser.uid, {
         ho_ten: fd.get('ho_ten'),
         chuc_vu: nextRole,
+        don_vi: nextUnit,
         sdt: fd.get('sdt'),
         ngay_sinh: ngaySinh,
         ngay_nhap_ngu: ngayNhapNgu,
@@ -312,6 +361,20 @@ export function renderProfilePage(container, state, reloadApp) {
         dia_chi: fd.get('dia_chi'),
         avatar: currentAvatar,
       });
+
+      if (isAdmin) {
+        try {
+          await dbAdapter.updateById(
+            COLLECTIONS.PROFILES,
+            currentUser.uid,
+            { chuc_vu: nextRole, don_vi: nextUnit },
+            'uid'
+          );
+        } catch (_) {
+          // Bỏ qua nếu dữ liệu profile lưu lồng bên trong bảng users
+        }
+      }
+
       showToast('Đã cập nhật thông tin cá nhân!', 'success');
       await reloadApp();
     } catch (err) {

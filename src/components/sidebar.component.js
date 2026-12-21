@@ -1,18 +1,21 @@
 /**
 - Thanh điều hướng Sidebar (hỗ trợ Desktop & Mobile Drawer).
+- Chỉ tài khoản Admin (admin = 1) mới thấy mục "Đăng ký ra ngoài/ Phép" và "Quản lý Lực Lượng".
  */
 import { APP_CONFIG } from '../config/app.config.js';
 import { escapeHtml, getInitials } from '../utils/format.util.js';
 
 export function renderSidebar(currentUser, activePage) {
-  const isAdmin = currentUser.admin === 1;
-  const avatarSrc = currentUser.profile?.avatar || currentUser.avatar || '';
+  const isAdmin = Number(currentUser?.admin) === 1;
+  const avatarSrc = currentUser?.profile?.avatar || currentUser?.avatar || '';
 
   const menuItems = [
     { id: 'dashboard', label: 'Trang chủ', icon: 'fa-chart-pie' },
     { id: 'tasks', label: 'Công việc', icon: 'fa-list-check' },
     { id: 'events', label: 'Nhiệm vụ / Sự kiện', icon: 'fa-calendar-days' },
-    { id: 'leaves', label: 'Đăng ký ra ngoài/ Phép', icon: 'fa-plane-departure' },
+    ...(isAdmin
+      ? [{ id: 'leaves', label: 'Đăng ký ra ngoài/ Phép', icon: 'fa-plane-departure' }]
+      : []),
     { id: 'violations', label: 'Lỗi vi phạm', icon: 'fa-triangle-exclamation' },
     { id: 'profile', label: 'Thông tin cá nhân', icon: 'fa-id-card' },
   ];
@@ -29,11 +32,11 @@ export function renderSidebar(currentUser, activePage) {
       <!-- Brand Logo -->
       <div class="px-5 py-5 border-b border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-3">
-        <img
-          src="./assets/image/icon.jpg"
-          alt="Logo đơn vị"
-          class="w-10 h-10 rounded-full object-cover shrink-0 border border-emerald-500/40 shadow-lg shadow-emerald-900/40"
-        />
+          <img
+            src="./assets/image/icon.jpg"
+            alt="Logo đơn vị"
+            class="w-10 h-10 rounded-full object-cover shrink-0 border border-emerald-500/40 shadow-lg shadow-emerald-900/40"
+          />
           <div>
             <h1 class="font-bold text-white text-base leading-tight">${escapeHtml(APP_CONFIG.APP_NAME)}</h1>
             <p class="text-[11px] text-slate-400">${escapeHtml(APP_CONFIG.UNIT_NAME)}</p>
@@ -69,12 +72,12 @@ export function renderSidebar(currentUser, activePage) {
           ${avatarSrc
       ? `<img src="${escapeHtml(avatarSrc)}" alt="Ảnh đại diện" class="w-9 h-9 rounded-full object-cover border border-emerald-500/40 shrink-0" />`
       : `<div class="w-9 h-9 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 font-bold text-xs flex items-center justify-center shrink-0">
-                  ${escapeHtml(getInitials(currentUser.profile.ho_ten || currentUser.email))}
+                  ${escapeHtml(getInitials(currentUser?.profile?.ho_ten || currentUser?.email))}
                 </div>`
     }
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-semibold text-white truncate">${escapeHtml(currentUser.profile.ho_ten || 'Chưa cập nhật')}</p>
-            <p class="text-xs text-slate-400 truncate">${isAdmin ? 'Quản trị viên (Admin)' : escapeHtml(currentUser.profile.chuc_vu || 'Thành viên')}</p>
+            <p class="text-sm font-semibold text-white truncate">${escapeHtml(currentUser?.profile?.ho_ten || 'Chưa cập nhật')}</p>
+            <p class="text-xs text-slate-400 truncate">${isAdmin ? 'Quản trị viên (Admin)' : escapeHtml(currentUser?.profile?.chuc_vu || 'Thành viên')}</p>
           </div>
         </div>
         <button
