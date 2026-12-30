@@ -97,10 +97,10 @@ export function renderHeader(currentUser, activePage) {
 
           ${isAdmin
       ? `<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-800 border border-amber-200/80 whitespace-nowrap">
-                  <i class="fa-solid fa-crown text-amber-600"></i>ADMIN (1)
+                  <i class="fa-solid fa-crown text-amber-600"></i>ADMIN
                 </span>`
       : `<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap">
-                  <i class="fa-solid fa-user text-slate-500"></i>USER (0)
+                  <i class="fa-solid fa-user text-slate-500"></i>USER
                 </span>`
     }
         </div>

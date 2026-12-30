@@ -1,10 +1,19 @@
 /**
 - Trang Tổng quan đơn vị (Dashboard)
 - - Hiển thị số liệu quân số (Tổng quân số tính cả đơn vị; Đang làm và Chờ giao nhiệm vụ chỉ tính chức vụ "Chiến sĩ dân quân" và "Tiểu đội trưởng") kèm danh sách chi tiết từng người khi nhấn vào.
+- - Việc chưa đến giờ bắt đầu không tính là "Đang làm" -> nhân sự vẫn ở trạng thái "Đang chờ làm" (chờ đến giờ mới chuyển sang "Đang làm").
+- - Thẻ "Tổng công việc" có 2 mục bấm ("Đang xử lý" & "Đã hoàn thành") mở cửa sổ bật lên danh sách chi tiết giống thẻ quân số.
+- - Thứ tự trong cửa sổ Tổng hợp công việc: việc mới thêm (Đang xử lý) và việc mới hoàn thành (Đã hoàn thành) luôn hiện lên đầu danh sách.
 - - Hỗ trợ cả User và Admin nhấn "Hoàn thành" trực tiếp tại mục "Công việc hôm nay" hoặc mở xem chi tiết hình ảnh.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
+import {
+  getTaskAssigneeUids,
+  hasTaskStarted,
+  isTaskUpcoming,
+  parseTaskStartTimestamp,
+} from '../services/task.service.js';
 import { notificationService } from '../services/notification.service.js';
 import { openModal } from '../components/modal.component.js';
 import {
@@ -26,6 +35,15 @@ const ASSIGNABLE_ROLES = new Set([
   'chiến sĩ dân quân',
   'tiểu đội trưởng',
 ]);
+
+let nextStartRefreshTimer = null;
+
+function clearDashboardAutoRefresh() {
+  if (nextStartRefreshTimer) {
+    clearTimeout(nextStartRefreshTimer);
+    nextStartRefreshTimer = null;
+  }
+}
 
 function normalizeRoleText(str) {
   return String(str || '')
@@ -60,13 +78,6 @@ function getTodayVNInfo() {
   };
 }
 
-function getTaskAssigneeUids(task) {
-  if (Array.isArray(task?.uids) && task.uids.length > 0) {
-    return [...new Set(task.uids.filter(Boolean))];
-  }
-  return task?.uid ? [task.uid] : [];
-}
-
 function getTaskImages(task) {
   if (!Array.isArray(task?.images)) return [];
   return task.images.filter((src) => typeof src === 'string' && src.trim().length > 0);
@@ -91,6 +102,40 @@ function formatStartDateTime(rawVal) {
   if (!str) return '';
   if (str.includes('T')) return formatDateTime(str);
   return formatISOToVNDate(str);
+}
+
+function getTaskTimestamp(rawVal) {
+  const str = String(rawVal || '').trim();
+  if (!str) return 0;
+  const parsed = parseTaskStartTimestamp(str);
+  if (parsed !== null) return parsed;
+  const ms = Date.parse(str);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function renderTaskStatusBadge(task, nowMs = Date.now()) {
+  if (task?.status === WORK_STATUS.DONE) {
+    return renderWorkStatusBadge(WORK_STATUS.DONE);
+  }
+  if (isTaskUpcoming(task, nowMs)) {
+    return `
+      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
+        <i class="fa-regular fa-clock text-[10px]"></i>Chưa đến giờ
+      </span>
+    `;
+  }
+  return renderWorkStatusBadge(WORK_STATUS.IN_PROGRESS);
+}
+
+function getEffectiveUserWorkStatus(uid, tasksList, nowMs = Date.now()) {
+  const userTasks = (tasksList || []).filter((t) => getTaskAssigneeUids(t).includes(uid));
+  if (userTasks.some((t) => hasTaskStarted(t, nowMs))) {
+    return WORK_STATUS.IN_PROGRESS;
+  }
+  if (userTasks.some((t) => t.status === WORK_STATUS.DONE)) {
+    return WORK_STATUS.DONE;
+  }
+  return WORK_STATUS.NONE;
 }
 
 function renderMiniUserAvatar(user) {
@@ -126,9 +171,10 @@ async function syncUserWorkStatusByUid(uid, state) {
   if (!uid) return;
   const allTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
   const userTasks = allTasks.filter((t) => getTaskAssigneeUids(t).includes(uid));
+  const nowMs = Date.now();
 
   let nextWorkStatus = WORK_STATUS.NONE;
-  if (userTasks.some((t) => t.status === WORK_STATUS.IN_PROGRESS)) {
+  if (userTasks.some((t) => hasTaskStarted(t, nowMs))) {
     nextWorkStatus = WORK_STATUS.IN_PROGRESS;
   } else if (userTasks.some((t) => t.status === WORK_STATUS.DONE)) {
     nextWorkStatus = WORK_STATUS.DONE;
@@ -149,6 +195,7 @@ async function markTaskCompleted(task, state) {
   const currentUser = state.currentUser;
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
+  const completedAt = new Date().toISOString();
 
   if (task.start_notification_id) {
     await notificationService.cancelScheduledNotification(task.start_notification_id);
@@ -161,14 +208,17 @@ async function markTaskCompleted(task, state) {
       status: WORK_STATUS.DONE,
       start_notification_id: '',
       completed_by: currentUser.uid,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      completed_at: completedAt,
+      updated_at: completedAt,
     },
     'id'
   );
 
   task.status = WORK_STATUS.DONE;
   task.start_notification_id = '';
+  task.completed_by = currentUser.uid;
+  task.completed_at = completedAt;
+  task.updated_at = completedAt;
 
   const isAdmin = Number(currentUser?.admin) === 1;
   const uidsToSync = isAdmin
@@ -208,19 +258,24 @@ async function reopenTaskForRedo(task, state) {
     nextStartNotificationId = startPush?.notificationId || '';
   }
 
+  const updatedAt = new Date().toISOString();
+
   await dbAdapter.updateById(
     COLLECTIONS.TASKS,
     docId,
     {
       status: WORK_STATUS.IN_PROGRESS,
       start_notification_id: nextStartNotificationId,
-      updated_at: new Date().toISOString(),
+      completed_at: null,
+      updated_at: updatedAt,
     },
     'id'
   );
 
   task.status = WORK_STATUS.IN_PROGRESS;
   task.start_notification_id = nextStartNotificationId;
+  task.completed_at = null;
+  task.updated_at = updatedAt;
 
   const uidsToSync = isAdmin
     ? assigneeUids
@@ -342,28 +397,35 @@ function openImageLightbox(images, startIndex = 0) {
 }
 
 export function renderDashboardPage(container, state, navigate) {
+  clearDashboardAutoRefresh();
+
   const { currentUser, users = [], tasks = [], events = [], leaves = [], violations = [] } = state;
   const isAdmin = Number(currentUser.admin) === 1;
   const todayVN = getTodayVNInfo();
+  const nowMs = Date.now();
 
   const visibleTasks = isAdmin
     ? tasks
     : tasks.filter((t) => getTaskAssigneeUids(t).includes(currentUser.uid));
 
   // Tổng quân số tính tất cả thành viên; chỉ chức vụ "Chiến sĩ dân quân" và "Tiểu đội trưởng" mới tính vào Đang làm & Chờ giao nhiệm vụ
+  // Đặc biệt: chỉ những công việc ĐÃ ĐẾN GIỜ BẮT ĐẦU mới tính nhân sự vào "Đang làm"
   const assignableUsers = users.filter((u) => isAssignableRole(u));
+  const assignableUidSet = new Set(assignableUsers.map((u) => u.uid));
   const workingTasksByUid = new Map();
+  const upcomingTasksByUid = new Map();
+
   tasks.forEach((t) => {
-    if (t.status === WORK_STATUS.IN_PROGRESS) {
-      getTaskAssigneeUids(t).forEach((uid) => {
-        if (assignableUsers.some((u) => u.uid === uid)) {
-          if (!workingTasksByUid.has(uid)) {
-            workingTasksByUid.set(uid, []);
-          }
-          workingTasksByUid.get(uid).push(t);
-        }
-      });
-    }
+    if (t.status === WORK_STATUS.DONE) return;
+    const started = hasTaskStarted(t, nowMs);
+    getTaskAssigneeUids(t).forEach((uid) => {
+      if (!assignableUidSet.has(uid)) return;
+      const targetMap = started ? workingTasksByUid : upcomingTasksByUid;
+      if (!targetMap.has(uid)) {
+        targetMap.set(uid, []);
+      }
+      targetMap.get(uid).push(t);
+    });
   });
 
   const workingUsers = assignableUsers.filter((u) => workingTasksByUid.has(u.uid));
@@ -376,9 +438,32 @@ export function renderDashboardPage(container, state, navigate) {
   const onLeaveCount = onLeaveUsers.length;
   const waitingCount = waitingUsers.length;
 
-  const inProgressTasksCount = visibleTasks.filter(
-    (t) => t.status === WORK_STATUS.IN_PROGRESS
-  ).length;
+  // Sắp xếp danh sách công việc mới nhất lên đầu:
+  // - Đang xử lý: việc mới thêm (created_at) hiện trước, việc cũ hiện sau
+  // - Đã hoàn thành: việc mới hoàn thành (completed_at) hiện trước, việc hoàn thành trước hiện sau
+  const inProgressTasks = visibleTasks
+    .filter((t) => t.status !== WORK_STATUS.DONE)
+    .sort((a, b) => {
+      const bCreated = getTaskTimestamp(b.created_at || b.assigned_date || b.updated_at);
+      const aCreated = getTaskTimestamp(a.created_at || a.assigned_date || a.updated_at);
+      if (bCreated !== aCreated) return bCreated - aCreated;
+      const bStart = parseTaskStartTimestamp(b.assigned_date) ?? 0;
+      const aStart = parseTaskStartTimestamp(a.assigned_date) ?? 0;
+      if (bStart !== aStart) return bStart - aStart;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+
+  const doneTasks = visibleTasks
+    .filter((t) => t.status === WORK_STATUS.DONE)
+    .sort((a, b) => {
+      const bDone = getTaskTimestamp(b.completed_at || b.updated_at || b.created_at || b.assigned_date);
+      const aDone = getTaskTimestamp(a.completed_at || a.updated_at || a.created_at || a.assigned_date);
+      if (bDone !== aDone) return bDone - aDone;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+
+  const currentEffectiveWorkStatus = getEffectiveUserWorkStatus(currentUser.uid, tasks, nowMs);
+
   const pendingLeavesCount = (
     isAdmin ? leaves : leaves.filter((l) => l.uid === currentUser.uid)
   ).filter((l) => !l.status || l.status === 'pending').length;
@@ -407,7 +492,7 @@ export function renderDashboardPage(container, state, navigate) {
             </h3>
             <div class="flex flex-wrap items-center gap-2 pt-1.5">
               ${renderLeaveFlagBadge(currentUser.nghi_phep)}
-              ${renderWorkStatusBadge(currentUser.cong_viec)}
+              ${renderWorkStatusBadge(currentEffectiveWorkStatus)}
             </div>
           </div>
 
@@ -474,10 +559,29 @@ export function renderDashboardPage(container, state, navigate) {
         </div>
 
         <div class="bg-white rounded-2xl border border-slate-200 p-5 flex items-start justify-between gap-3">
-          <div>
-            <p class="text-xs font-medium text-slate-500">Công việc đang xử lý</p>
-            <p class="text-2xl font-extrabold text-slate-900 mt-1">${inProgressTasksCount} việc</p>
-            <p class="text-xs text-slate-400 mt-1.5">Tổng cộng ${visibleTasks.length} công việc</p>
+          <div class="min-w-0 flex-1">
+            <p class="text-xs font-medium text-slate-500">Tổng công việc</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-1">${visibleTasks.length} việc</p>
+            <div class="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] font-semibold">
+              <button
+                type="button"
+                data-open-tasks="in_progress"
+                title="Nhấn để xem danh sách công việc đang xử lý"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200/80 transition cursor-pointer whitespace-nowrap"
+              >
+                <span>Đang xử lý: ${inProgressTasks.length}</span>
+                <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
+              </button>
+              <button
+                type="button"
+                data-open-tasks="done"
+                title="Nhấn để xem danh sách công việc đã hoàn thành"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition cursor-pointer whitespace-nowrap"
+              >
+                <span>Đã hoàn thành: ${doneTasks.length}</span>
+                <i class="fa-solid fa-chevron-right text-[9px] opacity-70"></i>
+              </button>
+            </div>
           </div>
           <span class="w-11 h-11 rounded-xl bg-amber-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
             <i class="fa-solid fa-list-check"></i>
@@ -693,7 +797,7 @@ export function renderDashboardPage(container, state, navigate) {
       let emptyText = 'Hiện không có chiến sĩ dân quân hay tiểu đội trưởng nào đang thực hiện công việc.';
       if (activeTab === 'waiting') {
         targetList = waitingUsers;
-        emptyText = 'Tất cả chiến sĩ dân quân và tiểu đội trưởng đang công tác đều đã được giao nhiệm vụ.';
+        emptyText = 'Tất cả chiến sĩ dân quân và tiểu đội trưởng đang công tác đều đã được giao việc đến giờ làm.';
       } else if (activeTab === 'leave') {
         targetList = onLeaveUsers;
         emptyText = 'Hiện không có nhân sự nào đang nghỉ phép.';
@@ -717,6 +821,7 @@ export function renderDashboardPage(container, state, navigate) {
             const roleText = p.chuc_vu || 'Chiến sĩ dân quân';
             const phoneText = p.sdt || '';
             const activeTasks = workingTasksByUid.get(u.uid) || [];
+            const upcomingTasks = upcomingTasksByUid.get(u.uid) || [];
 
             return `
                 <div class="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition">
@@ -746,9 +851,25 @@ export function renderDashboardPage(container, state, navigate) {
                   .join('')}
                           </div>`
                 : activeTab === 'waiting'
-                  ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
-                            <i class="fa-regular fa-circle-check"></i>Sẵn sàng nhận việc
-                          </span>`
+                  ? `<div class="flex flex-col sm:items-end gap-1">
+                            <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
+                              <i class="fa-regular fa-circle-check"></i>Sẵn sàng nhận việc
+                            </span>
+                            ${upcomingTasks
+                    .map((t) => {
+                      const startLabel = formatStartDateTime(t.assigned_date);
+                      return `
+                                  <span
+                                    title="Công việc đã giao nhưng chưa đến giờ bắt đầu"
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200/80"
+                                  >
+                                    <i class="fa-regular fa-clock text-[9px] shrink-0"></i>
+                                    <span class="truncate max-w-[210px]">Hẹn ${escapeHtml(startLabel)}: ${escapeHtml(t.title)}</span>
+                                  </span>
+                                `;
+                    })
+                    .join('')}
+                          </div>`
                   : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
                             <i class="fa-solid fa-plane"></i>Đang nghỉ phép
                           </span>`
@@ -781,9 +902,195 @@ export function renderDashboardPage(container, state, navigate) {
     });
   }
 
+  /**
+- Modal hiển thị danh sách công việc Đang xử lý / Đã hoàn thành
+   */
+  function openTasksSummaryModal(initialTab = 'in_progress') {
+    let activeTab = initialTab === 'done' ? 'done' : 'in_progress';
+
+    const modal = openModal({
+      title: `Tổng hợp công việc (${visibleTasks.length} việc)`,
+      bodyHtml: `
+        <div class="space-y-4">
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-tasks-modal-tab="in_progress"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition"
+            >
+              <i class="fa-solid fa-spinner mr-1.5"></i>Đang xử lý (${inProgressTasks.length})
+            </button>
+            <button
+              type="button"
+              data-tasks-modal-tab="done"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition"
+            >
+              <i class="fa-solid fa-circle-check mr-1.5"></i>Đã hoàn thành (${doneTasks.length})
+            </button>
+          </div>
+
+          <div id="tasks-summary-modal-body"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              id="tasks-summary-goto-btn"
+              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>Mở trang Công việc
+            </button>
+            <button
+              type="button"
+              id="tasks-summary-close-btn"
+              class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      `,
+    });
+
+    const bodyEl = document.getElementById('tasks-summary-modal-body');
+    const tabButtons = document.querySelectorAll('[data-tasks-modal-tab]');
+
+    function renderTasksModalTab() {
+      tabButtons.forEach((btn) => {
+        const isCurrent = btn.dataset.tasksModalTab === activeTab;
+        if (btn.dataset.tasksModalTab === 'in_progress') {
+          btn.className = isCurrent
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-amber-500 text-white border-amber-500 shadow-sm transition'
+            : 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-amber-50/70 hover:bg-amber-100 text-amber-800 border-amber-200 transition';
+        } else {
+          btn.className = isCurrent
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-emerald-600 text-white border-emerald-600 shadow-sm transition'
+            : 'px-3.5 py-2 rounded-xl text-xs font-bold border bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 border-emerald-200 transition';
+        }
+      });
+
+      if (!bodyEl) return;
+
+      const targetList = activeTab === 'done' ? doneTasks : inProgressTasks;
+      const emptyText =
+        activeTab === 'done'
+          ? 'Chưa có công việc nào được hoàn thành.'
+          : 'Hiện không có công việc nào đang xử lý hoặc chờ đến giờ.';
+
+      if (targetList.length === 0) {
+        bodyEl.innerHTML = `
+          <div class="py-10 text-center text-sm text-slate-400 rounded-xl border border-dashed border-slate-200">
+            ${emptyText}
+          </div>
+        `;
+        return;
+      }
+
+      const currentMs = Date.now();
+      bodyEl.innerHTML = `
+        <div class="max-h-[55vh] overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+          ${targetList
+          .map((t, index) => {
+            const assigneeUids = getTaskAssigneeUids(t);
+            const assigneesLabel = formatAssigneesSummary(assigneeUids, users);
+            const taskImages = getTaskImages(t);
+            const isDone = t.status === WORK_STATUS.DONE;
+            const startDateLabel = formatStartDateTime(t.assigned_date || t.created_at);
+
+            return `
+                <div
+                  data-modal-open-task="${escapeHtml(t.id)}"
+                  role="button"
+                  tabindex="0"
+                  title="Nhấn để xem chi tiết công việc"
+                  class="p-3.5 flex items-center justify-between gap-3 hover:bg-emerald-50/35 transition cursor-pointer group"
+                >
+                  <div class="flex items-start gap-3 min-w-0 flex-1">
+                    <span class="w-5 text-xs font-bold text-slate-400 text-center shrink-0 mt-0.5">${index + 1}</span>
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <p class="font-bold text-sm text-slate-900 group-hover:text-emerald-900 transition ${isDone ? 'line-through text-slate-500' : ''}">
+                          ${escapeHtml(t.title || '')}
+                        </p>
+                        ${taskImages.length > 0
+                ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
+                              <i class="fa-regular fa-images"></i>${taskImages.length}
+                            </span>`
+                : ''
+              }
+                      </div>
+                      <p class="text-xs text-slate-500 leading-relaxed">
+                        Giao cho: <strong class="font-semibold text-slate-700">${escapeHtml(assigneesLabel)}</strong>
+                        ${startDateLabel ? ` • Bắt đầu: <strong class="font-semibold text-slate-700">${escapeHtml(startDateLabel)}</strong>` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center gap-2 shrink-0">
+                    ${renderTaskStatusBadge(t, currentMs)}
+                    <i class="fa-solid fa-chevron-right text-xs text-slate-300 group-hover:text-emerald-600 transition"></i>
+                  </div>
+                </div>
+              `;
+          })
+          .join('')}
+        </div>
+      `;
+    }
+
+    renderTasksModalTab();
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tasksModalTab;
+        renderTasksModalTab();
+      });
+    });
+
+    bodyEl?.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-modal-open-task]');
+      if (!row) return;
+      const targetTask = visibleTasks.find(
+        (t) => String(t.id) === String(row.dataset.modalOpenTask)
+      );
+      if (targetTask) {
+        modal.close();
+        openTaskDetailModal(targetTask);
+      }
+    });
+
+    bodyEl?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const row = e.target.closest('[data-modal-open-task]');
+      if (!row) return;
+      e.preventDefault();
+      const targetTask = visibleTasks.find(
+        (t) => String(t.id) === String(row.dataset.modalOpenTask)
+      );
+      if (targetTask) {
+        modal.close();
+        openTaskDetailModal(targetTask);
+      }
+    });
+
+    document.getElementById('tasks-summary-goto-btn')?.addEventListener('click', () => {
+      modal.close();
+      navigate('tasks');
+    });
+
+    document.getElementById('tasks-summary-close-btn')?.addEventListener('click', () => {
+      modal.close();
+    });
+  }
+
   container.querySelectorAll('[data-open-manpower]').forEach((btn) => {
     btn.addEventListener('click', () => {
       openManpowerModal(btn.dataset.openManpower);
+    });
+  });
+
+  container.querySelectorAll('[data-open-tasks]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openTasksSummaryModal(btn.dataset.openTasks);
     });
   });
 
@@ -805,7 +1112,7 @@ export function renderDashboardPage(container, state, navigate) {
         <div class="space-y-4">
           <div class="flex flex-wrap items-center gap-2">
             <h4 class="text-base sm:text-lg font-extrabold text-slate-900">${escapeHtml(task.title || '')}</h4>
-            ${renderWorkStatusBadge(task.status)}
+            ${renderTaskStatusBadge(task, Date.now())}
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
@@ -974,6 +1281,7 @@ export function renderDashboardPage(container, state, navigate) {
 
     const rawDate = dateInput?.value?.trim() || '';
     const isoFilter = parseVNDateToISO(rawDate);
+    const currentMs = Date.now();
 
     const matchedTasks = visibleTasks.filter((t) => {
       if (!rawDate) return true;
@@ -1038,7 +1346,7 @@ export function renderDashboardPage(container, state, navigate) {
             </div>
 
             <div class="shrink-0 flex items-center gap-2 self-end sm:self-center">
-              ${renderWorkStatusBadge(t.status)}
+              ${renderTaskStatusBadge(t, currentMs)}
               ${canAction && !isDone
             ? `
                 <button
@@ -1112,4 +1420,37 @@ export function renderDashboardPage(container, state, navigate) {
       navigate(el.getAttribute('data-dash-nav'));
     });
   });
+
+  // Tự động làm mới Dashboard đúng lúc công việc sắp tới chạm mốc giờ bắt đầu
+  let earliestStartMs = Infinity;
+  tasks.forEach((t) => {
+    if (t.status === WORK_STATUS.DONE) return;
+    const startMs = parseTaskStartTimestamp(t.assigned_date);
+    if (startMs !== null && startMs > nowMs && startMs < earliestStartMs) {
+      earliestStartMs = startMs;
+    }
+  });
+
+  if (Number.isFinite(earliestStartMs)) {
+    const delayMs = Math.min(earliestStartMs - nowMs + 1000, 60 * 60 * 1000);
+    const scheduleRefresh = (waitMs) => {
+      nextStartRefreshTimer = setTimeout(() => {
+        if (!container.isConnected || !container.contains(tasksListEl)) return;
+        const modalRoot = document.getElementById('modal-root');
+        const hasOpenModal = Boolean(modalRoot && modalRoot.innerHTML.trim() !== '');
+        const activeEl = document.activeElement;
+        const isTypingHere = Boolean(
+          activeEl &&
+          container.contains(activeEl) &&
+          ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+        );
+        if (hasOpenModal || isTypingHere) {
+          scheduleRefresh(10000);
+          return;
+        }
+        renderDashboardPage(container, state, navigate);
+      }, Math.max(1000, waitMs));
+    };
+    scheduleRefresh(delayMs);
+  }
 }

@@ -2,12 +2,18 @@
 - Trang Quản lý Công việc (Định dạng ngày dd/mm/yyyy & giờ 24h Việt Nam).
 - - Tối ưu dung lượng Firebase Spark: Nén ảnh 800px (JPEG 0.6) + công cụ dọn ảnh công việc đã hoàn thành.
 - - Thông báo đẩy: Báo ngay khi giao việc + hẹn giờ tự động báo lúc công việc bắt đầu (và hủy/hẹn lại khi sửa, xóa, hoàn thành, làm lại).
+- - Công việc chưa đến giờ bắt đầu hiển thị nhãn "Chưa đến giờ" và không tính nhân sự vào trạng thái "Đang làm".
 - - Admin: Tạo công việc (kèm 0/1/nhiều ảnh), chỉnh sửa công việc, yêu cầu "Làm lại" (gửi thông báo đẩy cho User), lọc & xóa công việc.
 - - User & Admin: Nhấn vào công việc để xem chi tiết đầy đủ kèm hình ảnh phóng to; nhấn "Hoàn thành" công việc.
  */
 import { COLLECTIONS, WORK_STATUS } from '../models/schema.js';
 import { dbAdapter } from '../services/storage.adapter.js';
-import { taskService } from '../services/task.service.js';
+import {
+  getTaskAssigneeUids,
+  hasTaskStarted,
+  isTaskUpcoming,
+  taskService,
+} from '../services/task.service.js';
 import { notificationService } from '../services/notification.service.js';
 import { mountUserPicker } from '../components/userPicker.component.js';
 import { openModal } from '../components/modal.component.js';
@@ -44,18 +50,25 @@ function formatStartDateTimeDisplay(rawVal) {
   return formatISOToVNDate(str);
 }
 
+function renderTaskStatusBadge(task, nowMs = Date.now()) {
+  if (task?.status === WORK_STATUS.DONE) {
+    return renderWorkStatusBadge(WORK_STATUS.DONE);
+  }
+  if (isTaskUpcoming(task, nowMs)) {
+    return `
+      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
+        <i class="fa-regular fa-clock text-[10px]"></i>Chưa đến giờ
+      </span>
+    `;
+  }
+  return renderWorkStatusBadge(WORK_STATUS.IN_PROGRESS);
+}
+
 function formatBytesLabel(bytes) {
   const num = Number(bytes) || 0;
   if (num < 1024) return `${num} B`;
   if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
   return `${(num / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function getTaskAssigneeUids(task) {
-  if (Array.isArray(task?.uids) && task.uids.length > 0) {
-    return [...new Set(task.uids.filter(Boolean))];
-  }
-  return task?.uid ? [task.uid] : [];
 }
 
 function getTaskImages(task) {
@@ -397,9 +410,10 @@ async function syncUserWorkStatusByUid(uid) {
   if (!uid) return;
   const allTasks = await dbAdapter.getAll(COLLECTIONS.TASKS);
   const userTasks = allTasks.filter((t) => getTaskAssigneeUids(t).includes(uid));
+  const nowMs = Date.now();
 
   let nextWorkStatus = WORK_STATUS.NONE;
-  if (userTasks.some((t) => t.status === WORK_STATUS.IN_PROGRESS)) {
+  if (userTasks.some((t) => hasTaskStarted(t, nowMs))) {
     nextWorkStatus = WORK_STATUS.IN_PROGRESS;
   } else if (userTasks.some((t) => t.status === WORK_STATUS.DONE)) {
     nextWorkStatus = WORK_STATUS.DONE;
@@ -414,6 +428,7 @@ async function syncUserWorkStatusByUid(uid) {
 async function markTaskCompleted(task, currentUser) {
   const assigneeUids = getTaskAssigneeUids(task);
   const docId = task._docId || task.id;
+  const completedAt = new Date().toISOString();
 
   if (task.start_notification_id) {
     await notificationService.cancelScheduledNotification(task.start_notification_id);
@@ -426,8 +441,8 @@ async function markTaskCompleted(task, currentUser) {
       status: WORK_STATUS.DONE,
       start_notification_id: '',
       completed_by: currentUser.uid,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      completed_at: completedAt,
+      updated_at: completedAt,
     },
     'id'
   );
@@ -534,7 +549,7 @@ export function renderTasksPage(container, state, reloadApp) {
         defaultToToday: true,
       })}
                 <p class="text-[11px] text-slate-400 mt-1">
-                  <i class="fa-regular fa-bell mr-1 text-emerald-600"></i>Nếu đặt ở tương lai, hệ thống tự hẹn giờ nhắc lại đúng lúc bắt đầu.
+                  <i class="fa-regular fa-bell mr-1 text-emerald-600"></i>Nếu đặt ở tương lai, nhân sự vẫn ở trạng thái chờ đến giờ mới chuyển sang đang làm và hệ thống tự hẹn giờ nhắc.
                 </p>
               </div>
 
@@ -997,8 +1012,6 @@ export function renderTasksPage(container, state, reloadApp) {
           createdId = matched?._docId || matched?.id;
         }
 
-        await Promise.all(selectedUids.map((uid) => syncUserWorkStatusByUid(uid).catch(() => { })));
-
         // 1. Thông báo ngay khi giao công việc mới
         await notificationService.notifyJobAssigned({
           recipientUids: selectedUids,
@@ -1015,18 +1028,12 @@ export function renderTasksPage(container, state, reloadApp) {
           startTime: startDateTime,
         });
 
-        if (createdId) {
+        if (createdId && startPush?.notificationId) {
           await dbAdapter.updateById(
             COLLECTIONS.TASKS,
             createdId,
             {
-              uid: selectedUids[0],
-              uids: selectedUids,
-              images: imagesPayload,
-              assigned_date: startDateTime,
-              deadline: '',
-              assigned_by_name: assignerName,
-              start_notification_id: startPush?.notificationId || '',
+              start_notification_id: startPush.notificationId,
             },
             'id'
           );
@@ -1069,7 +1076,7 @@ export function renderTasksPage(container, state, reloadApp) {
           <div class="space-y-2">
             <div class="flex flex-wrap items-center gap-2">
               <h4 class="text-base sm:text-lg font-extrabold text-slate-900">${escapeHtml(task.title || '')}</h4>
-              ${renderWorkStatusBadge(task.status)}
+              ${renderTaskStatusBadge(task, Date.now())}
             </div>
           </div>
 
@@ -1544,13 +1551,18 @@ export function renderTasksPage(container, state, reloadApp) {
 
   function renderTaskList() {
     const statusFiltered =
-      filterStatus === 'all' ? baseList : baseList.filter((t) => t.status === filterStatus);
+      filterStatus === 'all'
+        ? baseList
+        : filterStatus === WORK_STATUS.IN_PROGRESS
+          ? baseList.filter((t) => t.status !== WORK_STATUS.DONE)
+          : baseList.filter((t) => t.status === filterStatus);
 
     const nameQuery = normalizeSearchText(nameInput?.value);
     const contentQuery = normalizeSearchText(contentInput?.value);
     const rawDateFilter = dateInput?.value?.trim() || '';
     const isoDateFilter = parseVNDateToISO(rawDateFilter);
     const isSearching = Boolean(nameQuery || contentQuery || rawDateFilter);
+    const nowMs = Date.now();
 
     resetBtn?.classList.toggle('hidden', !isSearching);
 
@@ -1626,7 +1638,7 @@ export function renderTasksPage(container, state, reloadApp) {
               <div class="space-y-1 min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <h4 class="font-bold text-slate-900 text-sm ${isDone ? 'line-through text-slate-500' : ''}">${escapeHtml(t.title)}</h4>
-                  ${renderWorkStatusBadge(t.status)}
+                  ${renderTaskStatusBadge(t, nowMs)}
                   ${taskImages.length > 0
               ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap">
                           <i class="fa-regular fa-images"></i>${taskImages.length} ảnh

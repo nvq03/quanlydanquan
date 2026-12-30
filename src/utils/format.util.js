@@ -55,8 +55,8 @@ export function renderWorkStatusBadge(status) {
 
 export function renderLeaveFlagBadge(flag) {
   return Number(flag) === 1
-    ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700"><i class="fa-solid fa-plane-departure"></i> Đang nghỉ phép (1)</span>'
-    : '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700"><i class="fa-solid fa-user-check"></i> Đang công tác (0)</span>';
+    ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700"><i class="fa-solid fa-plane-departure"></i> Đang nghỉ phép</span>'
+    : '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700"><i class="fa-solid fa-user-check"></i> Đang công tác</span>';
 }
 
 export function renderLeaveRequestBadge(status) {

@@ -155,8 +155,8 @@ export function renderUsersPage(container, state, reloadApp) {
           : '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">Chờ duyệt</span>'
         }
                 ${targetIsAdmin
-          ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Admin (1)</span>'
-          : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200/80 text-slate-700">User (0)</span>'
+          ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Admin</span>'
+          : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200/80 text-slate-700">User</span>'
         }
                 ${renderLeaveFlagBadge(u.nghi_phep)}
               </div>
@@ -269,7 +269,7 @@ export function renderUsersPage(container, state, reloadApp) {
                   class="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-semibold transition"
                 >
                   <i class="fa-solid fa-shield-halved mr-1"></i>
-                  ${targetIsAdmin ? 'Chuyển thành User (0)' : 'Cấp quyền Admin (1)'}
+                  ${targetIsAdmin ? 'Chuyển thành User' : 'Cấp quyền Admin'}
                 </button>
               `
           : '<span class="text-xs text-slate-400 italic">Tài khoản quản trị đang đăng nhập</span>'
@@ -390,7 +390,7 @@ export function renderUsersPage(container, state, reloadApp) {
       try {
         await dbAdapter.updateById(USERS_COLLECTION, u.uid, { admin: nextAdmin }, 'uid');
         showToast(
-          nextAdmin === 1 ? 'Đã cấp quyền Admin (1)!' : 'Đã chuyển về quyền User (0).',
+          nextAdmin === 1 ? 'Đã cấp quyền Admin!' : 'Đã chuyển về quyền User.',
           'success'
         );
         modal.close();
@@ -453,8 +453,8 @@ export function renderUsersPage(container, state, reloadApp) {
               : '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">Chờ duyệt</span>'
             }
                   ${targetIsAdmin
-              ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Admin (1)</span>'
-              : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">User (0)</span>'
+              ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Admin</span>'
+              : '<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">User</span>'
             }
                   ${renderLeaveFlagBadge(u.nghi_phep)}
                 </div>
@@ -531,8 +531,8 @@ export function renderUsersPage(container, state, reloadApp) {
                     </td>
                     <td class="py-3.5 px-4 whitespace-nowrap">
                       ${targetIsAdmin
-              ? '<span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100/80 text-amber-800 border border-amber-200">Admin (1)</span>'
-              : '<span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">User (0)</span>'
+              ? '<span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100/80 text-amber-800 border border-amber-200">Admin</span>'
+              : '<span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">User</span>'
             }
                     </td>
                     <td class="py-3.5 px-4 whitespace-nowrap">
